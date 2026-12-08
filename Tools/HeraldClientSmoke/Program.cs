@@ -1,0 +1,824 @@
+using System;
+using System.CodeDom.Compiler;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using Microsoft.CSharp;
+using Mono.Cecil;
+using SailwindCoop.ModBridge;
+using SailwindHeraldChat.Core;
+
+namespace HeraldClientSmoke
+{
+    internal static class Program
+    {
+        private static int Main(string[] args)
+        {
+            try
+            {
+                string repoRoot = ResolveRepoRoot();
+                string sailwindDir = ResolveSailwindDir(args, repoRoot);
+                Console.WriteLine("[HeraldClientSmoke] repo=" + repoRoot);
+                Console.WriteLine("[HeraldClientSmoke] sailwind=" + sailwindDir);
+
+                RunMiniJsonAndConfigTests();
+                RunProtocolTests();
+                RunEngineTests();
+                RunModelAndLayoutTests();
+                RunCecilAndSymbolAudits(repoRoot, sailwindDir);
+                RunSoloBridgeTest();
+                RunBoundBridgeAppDomainTest(repoRoot);
+
+                Console.WriteLine("[HeraldClientSmoke] ALL CLIENT CHECKS PASSED.");
+                return 0;
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("[HeraldClientSmoke] FAILED: " + e);
+                return 1;
+            }
+        }
+
+        private static string ResolveRepoRoot()
+        {
+            string dir = AppContext.BaseDirectory;
+            for (int i = 0; i < 8 && !string.IsNullOrEmpty(dir); i++)
+            {
+                if (File.Exists(Path.Combine(dir, "SailwindHeraldChat.csproj")))
+                    return dir;
+                dir = Path.GetDirectoryName(dir);
+            }
+            return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
+        }
+
+        private static string ResolveSailwindDir(string[] args, string repoRoot)
+        {
+            if (args != null && args.Length > 0 && Directory.Exists(args[0]))
+                return args[0];
+            string parent = Path.GetDirectoryName(repoRoot);
+            if (!string.IsNullOrEmpty(parent) && File.Exists(Path.Combine(parent, "Sailwind_Data", "Managed", "Assembly-CSharp.dll")))
+                return parent;
+            return @"D:\SteamLibrary\steamapps\common\Sailwind";
+        }
+
+        private static void Assert(bool cond, string message)
+        {
+            if (!cond)
+                throw new Exception("Assertion failed: " + message);
+        }
+
+        private static void AssertThrows(Action action, string label)
+        {
+            bool threw = false;
+            try { action(); }
+            catch { threw = true; }
+            Assert(threw, label + " should have thrown");
+        }
+
+        private static void RunMiniJsonAndConfigTests()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "herald_cfg_smoke_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string cfgPath = Path.Combine(tempDir, HeraldServerConfig.ConfigFileName);
+                HeraldServerConfig created = HeraldServerConfig.LoadOrCreate(cfgPath);
+                Assert(File.Exists(cfgPath), "LoadOrCreate did not create config file");
+                Assert(created.ChatEnabled && created.NormalizedChatPolicy == HeraldServerConfig.ChatPolicyRelaxed, "Default config mismatch");
+                Assert(created.NormalizedCrewMode == HeraldServerConfig.CrewModeAuto, "Default CrewMode should be auto");
+
+                string customJson = "{\"chatEnabled\":false,\"chatPolicy\":\"STRICT_ITEMS\",\"chatShowSenderRegion\":false,\"chatHistorySize\":999,\"chatMaxLength\":12,\"chatRateLimitPer10s\":0,\"crewMode\":\"MULTI_CREW\",\"note\":\"\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442\"}";
+                AtomicFile.WriteAllBytes(cfgPath, Encoding.UTF8.GetBytes(customJson), preserveBackup: false);
+                HeraldServerConfig loaded = HeraldServerConfig.LoadOrCreate(cfgPath);
+                Assert(!loaded.ChatEnabled, "Expected chatEnabled=false");
+                Assert(loaded.NormalizedChatPolicy == HeraldServerConfig.ChatPolicyStrictItems, "Expected strict_items");
+                Assert(!loaded.ChatShowSenderRegion, "Expected chatShowSenderRegion=false");
+                Assert(loaded.ChatHistorySize == 200, "Expected clamped ChatHistorySize=200");
+                Assert(loaded.ChatMaxLength == 40, "Expected clamped ChatMaxLength=40");
+                Assert(loaded.ChatRateLimitPer10s == 1, "Expected clamped ChatRateLimitPer10s=1");
+                Assert(loaded.NormalizedCrewMode == HeraldServerConfig.CrewModeMultiCrew, "Expected multi_crew");
+
+                Dictionary<string, object> parsed = MiniJson.ParseObject(customJson);
+                Assert(MiniJson.GetString(parsed, "note", "") == "Привет", "Unicode \\uXXXX decode mismatch");
+                AssertThrows(() => MiniJson.ParseObject("{\"a\":1}{trailing}"), "Trailing JSON garbage");
+                Assert(double.IsNaN(MiniJson.GetDouble(new Dictionary<string, object> { { "x", double.PositiveInfinity } }, "x", double.NaN)),
+                    "GetDouble must reject Infinity");
+                Assert(HeraldChatEngine.SanitizeText("Hi \uD800 There \uDC00\uD83C\uDF0A!", 64) == "Hi There \uD83C\uDF0A!",
+                    "SanitizeText must strip unpaired surrogates cleanly");
+
+                string testBin = Path.Combine(tempDir, "atomic.dat");
+                AtomicFile.WriteAllBytes(testBin, Encoding.UTF8.GetBytes("v1"), preserveBackup: true);
+                AtomicFile.WriteAllBytes(testBin, Encoding.UTF8.GetBytes("v2"), preserveBackup: true);
+                Assert(File.ReadAllText(testBin) == "v2", "Atomic overwrite primary mismatch");
+                Assert(File.Exists(testBin + ".bak") && File.ReadAllText(testBin + ".bak") == "v1", "Atomic backup mismatch");
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+            Console.WriteLine("  [PASS] MiniJson, AtomicFile & HeraldServerConfig");
+        }
+
+        private static void RunProtocolTests()
+        {
+            byte[] sendBytes = HeraldProtocol.EncodeChatSend(new ChatSendMsg
+            {
+                Channel = (byte)ChatChannel.Region,
+                MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
+                ClientNonce = 42u,
+                Text = "Ветер крепчает у Аль-Анха \uD83C\uDF0A",
+            });
+            ChatSendMsg decSend = HeraldProtocol.DecodeChatSend(sendBytes);
+            Assert(decSend.Channel == (byte)ChatChannel.Region &&
+                   decSend.MediumKind == (byte)ChatMediumKind.ScrollWithInkAndTotem &&
+                   decSend.ClientNonce == 42u &&
+                   decSend.Text.Contains("Аль-Анха"),
+                "ChatSend roundtrip mismatch");
+
+            var sampleEntry = new ChatEntryDto
+            {
+                MessageId = 77UL,
+                ServerUtcMs = 1796745600000L,
+                GameDay = 14,
+                GameTimeOfDay = 18.5f,
+                SenderNetId = 3u,
+                SenderName = "Капитан",
+                SenderRegion = (byte)ChatRegionKind.Emerald,
+                Channel = (byte)ChatChannel.Global,
+                MediumKind = (byte)ChatMediumKind.ScrollWithTotem,
+                Text = "Full sail northeast!",
+            };
+            ChatDeliverMsg decDeliver = HeraldProtocol.DecodeChatDeliver(
+                HeraldProtocol.EncodeChatDeliver(new ChatDeliverMsg { IsNotice = false, Entry = sampleEntry }));
+            Assert(!decDeliver.IsNotice && decDeliver.Entry.MessageId == 77UL && decDeliver.Entry.SenderName == "Капитан",
+                "ChatDeliver roundtrip mismatch");
+
+            HistoryRequestMsg decReq = HeraldProtocol.DecodeHistoryRequest(
+                HeraldProtocol.EncodeHistoryRequest(new HistoryRequestMsg
+                {
+                    LastKnownMessageId = 55UL,
+                    HasViewerPos = true,
+                    ViewerPos = new Pos3D(43000f, 2f, -40500f),
+                }));
+            Assert(decReq.LastKnownMessageId == 55UL && decReq.HasViewerPos && Math.Abs(decReq.ViewerPos.X - 43000f) < 0.01f,
+                "HistoryRequest roundtrip mismatch");
+
+            byte[] cueBytes = HeraldProtocol.EncodeSoundCue(HeraldSoundCueKind.ChartWrite);
+            Assert(HeraldProtocol.TryDecodeSoundCue(cueBytes, out HeraldSoundCueKind cue) && cue == HeraldSoundCueKind.ChartWrite,
+                "SoundCue roundtrip mismatch");
+            Assert(!HeraldProtocol.TryDecodeSoundCue(new byte[] { 99, 1 }, out _), "Bad version SoundCue should fail");
+
+            Guid relayId = Guid.NewGuid();
+            PeerRelayMsg decRelay = HeraldProtocol.DecodePeerRelay(
+                HeraldProtocol.EncodePeerRelay(new PeerRelayMsg
+                {
+                    EventId = relayId,
+                    HasSenderPos = true,
+                    SenderPos = new Pos3D(-44500f, 1f, -39000f),
+                    Entry = sampleEntry,
+                }));
+            Assert(decRelay.EventId == relayId && decRelay.HasSenderPos && decRelay.Entry.Text == "Full sail northeast!",
+                "PeerRelay roundtrip mismatch");
+
+            // Large 60-entry history must auto-trim oldest entries so encoded bytes remain <= 16000 B.
+            var hugeEntries = new ChatEntryDto[ChatHistoryMsg.MaxEntries];
+            string longBody = new string('A', 350);
+            for (int i = 0; i < hugeEntries.Length; i++)
+            {
+                hugeEntries[i] = new ChatEntryDto
+                {
+                    MessageId = (ulong)(i + 1),
+                    ServerUtcMs = 1796745600000L + i,
+                    GameDay = 1,
+                    GameTimeOfDay = 12f,
+                    SenderNetId = 2u,
+                    SenderName = "Sailor",
+                    SenderRegion = (byte)ChatRegionKind.OpenSea,
+                    Channel = (byte)ChatChannel.Global,
+                    MediumKind = (byte)ChatMediumKind.Scroll,
+                    Text = longBody,
+                };
+            }
+            byte[] trimmedHistBytes = HeraldProtocol.EncodeChatHistory(new ChatHistoryMsg
+            {
+                ChatEnabled = true,
+                PolicyFlags = (byte)ChatPolicyFlags.ShowSenderRegion,
+                LatestMessageId = 60UL,
+                MaxMessageChars = 400,
+                Entries = hugeEntries,
+            });
+            Assert(trimmedHistBytes.Length <= HeraldProtocol.MaxReliablePayloadBytes,
+                "ChatHistory exceeded 16000 B budget: " + trimmedHistBytes.Length);
+            ChatHistoryMsg decHist = HeraldProtocol.DecodeChatHistory(trimmedHistBytes);
+            Assert(decHist.Entries.Length > 0 && decHist.Entries.Length < 60 &&
+                   decHist.Entries[decHist.Entries.Length - 1].MessageId == 60UL,
+                "ChatHistory trimming did not keep newest entries");
+
+            // Fuzz / malformed checks
+            AssertThrows(() => HeraldProtocol.DecodeChatSend(null), "Null payload");
+            AssertThrows(() => HeraldProtocol.DecodeChatSend(new byte[2]), "Truncated payload");
+            AssertThrows(() => HeraldProtocol.DecodeChatDeliver(new byte[50]), "Truncated deliver");
+            AssertThrows(() => HeraldProtocol.DecodeChatHistory(new byte[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 240, 0, 255, 255 }), "Oversized count");
+            AssertThrows(() => HeraldProtocol.EncodeChatDeliver(new ChatDeliverMsg
+            {
+                Entry = new ChatEntryDto
+                {
+                    GameDay = 0,
+                    GameTimeOfDay = float.NaN,
+                    Text = "bad",
+                }
+            }), "NaN GameTimeOfDay");
+
+            Console.WriteLine("  [PASS] HeraldProtocol roundtrips, 16KB cap & fuzz guards");
+        }
+
+        private static void RunEngineTests()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "herald_engine_smoke_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var cfg = new HeraldServerConfig
+                {
+                    ChatEnabled = true,
+                    ChatPolicy = HeraldServerConfig.ChatPolicyStrictItems,
+                    ChatShowSenderRegion = true,
+                    ChatRateLimitPer10s = 2,
+                    ChatHistorySize = 10,
+                    CrewMode = HeraldServerConfig.CrewModeMultiCrew,
+                };
+                var engine = new HeraldChatEngine(cfg, tempDir);
+                Guid alice = Guid.NewGuid();
+                Guid bob = Guid.NewGuid();
+                Guid crewA = Guid.NewGuid();
+                Guid crewB = Guid.NewGuid();
+                long t0 = 1700000000000L;
+
+                // Strict mode rejects missing ink
+                bool okNoInk = engine.TrySubmitPlayerMessage(
+                    alice, 2u, "Alice", crewA, new Pos3D(-44500f, 0f, -39000f),
+                    3, 12f, new ChatSendMsg { Channel = (byte)ChatChannel.Global, MediumKind = (byte)ChatMediumKind.Scroll, Text = "Hello" },
+                    t0, out _, out _, out string rejInk);
+                Assert(!okNoInk && rejInk.Contains("Ink Set"), "Strict mode should require Ink Set");
+
+                // Strict mode without Totem downgrades Global -> Region
+                bool okReg = engine.TrySubmitPlayerMessage(
+                    alice, 2u, "Alice", crewA, new Pos3D(-44500f, 0f, -39000f),
+                    3, 12f, new ChatSendMsg { Channel = (byte)ChatChannel.Global, MediumKind = (byte)ChatMediumKind.ScrollWithInk, Text = "Port AlAnkh" },
+                    t0 + 100, out ChatEntryDto eReg, out _, out _);
+                Assert(okReg && eReg.Channel == (byte)ChatChannel.Region && eReg.SenderRegion == (byte)ChatRegionKind.AlAnkh,
+                    "Strict mode without totem must force Region in AlAnkh");
+
+                // Crew channel stays private to crewA
+                bool okCrew = engine.TrySubmitPlayerMessage(
+                    alice, 2u, "Alice", crewA, new Pos3D(-44500f, 0f, -39000f),
+                    3, 12f, new ChatSendMsg { Channel = (byte)ChatChannel.Crew, MediumKind = (byte)ChatMediumKind.ScrollWithInk, Text = "Secret tack" },
+                    t0 + 200, out ChatEntryDto eCrew, out Guid scopedCrew, out _);
+                Assert(okCrew && eCrew.Channel == (byte)ChatChannel.Crew && scopedCrew == crewA, "Crew send failed");
+
+                // Rate limit kicks in on 3rd within 10s
+                bool okRate = engine.TrySubmitPlayerMessage(
+                    alice, 2u, "Alice", crewA, new Pos3D(-44500f, 0f, -39000f),
+                    3, 12f, new ChatSendMsg { Channel = (byte)ChatChannel.Global, MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem, Text = "Spam" },
+                    t0 + 300, out _, out _, out string rejRate);
+                Assert(!okRate && rejRate.Contains("Wait"), "Rate limit should reject 3rd message within 10s");
+
+                // After window passes, Bob at Emerald cannot see Alice's AlAnkh region message or crewA message
+                ChatHistoryMsg bobHist = engine.BuildHistoryForViewer(crewB, new Pos3D(43000f, 0f, -40500f));
+                Assert(bobHist.Entries.Length == 0, "Bob in Emerald/crewB should see neither AlAnkh Region nor crewA messages");
+                ChatHistoryMsg crewAHist = engine.BuildHistoryForViewer(crewA, new Pos3D(-44000f, 0f, -39000f));
+                Assert(crewAHist.Entries.Length == 2, "CrewA in AlAnkh should see both messages");
+
+                // OpenSea 25 km radius visibility
+                Assert(HeraldChatEngine.IsRegionMessageVisibleTo(new Pos3D(0f, 0f, 0f), true, ChatRegionKind.OpenSea, new Pos3D(24000f, 0f, 0f)),
+                    "Within 25km at open sea should be visible");
+                Assert(!HeraldChatEngine.IsRegionMessageVisibleTo(new Pos3D(0f, 0f, 0f), true, ChatRegionKind.OpenSea, new Pos3D(26000f, 0f, 0f)),
+                    "Beyond 25km at open sea should be hidden");
+
+                // Backup recovery on corrupt primary JSONL
+                string primaryPath = Path.Combine(tempDir, "chat_history.jsonl");
+                Assert(File.Exists(primaryPath) && File.Exists(primaryPath + ".bak"), "Primary and .bak JSONL files must exist");
+                File.WriteAllText(primaryPath, "{not valid json}\n");
+                var recovered = new HeraldChatEngine(cfg, tempDir);
+                Assert(recovered.EntryCount >= 1, "Backup .jsonl.bak recovery should restore entries when primary is corrupt");
+
+                recovered.ClearHistory();
+                Assert(recovered.EntryCount == 0 && !File.Exists(primaryPath + ".bak"), "ClearHistory should clear entries and .bak");
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+            Console.WriteLine("  [PASS] HeraldChatEngine policies, regions, crew scoping & persistence");
+        }
+
+        private static void RunModelAndLayoutTests()
+        {
+            var m = new HeraldChatModel();
+            m.BeginCompose();
+            m.Paste("Привет 🌍 мира\tстрока", 60);
+            Assert(m.DraftText == "Привет 🌍 мира строка", "Surrogate/Cyrillic paste mismatch: " + m.DraftText);
+            m.Backspace();
+            m.AppendChar('а');
+            Assert(m.DraftText.EndsWith("строка"), "Backspace/append mismatch");
+
+            var wrapped = new List<string>();
+            HeraldChatModel.WrapInto("Короткое слово и длинныйморскойпутьвтумане 🌍🌍🌍", 14, wrapped);
+            Assert(wrapped.Count >= 3, "WrapInto should wrap multi-line Cyrillic + emojis cleanly");
+            for (int i = 0; i < wrapped.Count; i++)
+            {
+                string line = wrapped[i];
+                for (int j = 0; j < line.Length; j++)
+                {
+                    if (char.IsHighSurrogate(line[j]))
+                        Assert(j + 1 < line.Length && char.IsLowSurrogate(line[j + 1]), "Split high surrogate in WrapInto");
+                    if (char.IsLowSurrogate(line[j]))
+                        Assert(j > 0 && char.IsHighSurrogate(line[j - 1]), "Split low surrogate in WrapInto");
+                }
+            }
+
+            // PeerRelay dedupe + collision-free message IDs across concurrent peers + composer unpaired surrogate guard
+            Guid g1 = Guid.NewGuid();
+            Assert(m.TryAcceptPeerRelayEvent(g1) && !m.TryAcceptPeerRelayEvent(g1), "PeerRelay EventId dedupe failed");
+            ulong idPeerA = m.AllocatePeerMeshMessageId(2u, 1796745600000L);
+            ulong idPeerB = m.AllocatePeerMeshMessageId(3u, 1796745600000L);
+            Assert(idPeerA != idPeerB, "Concurrent peer mesh IDs collided");
+
+            m.MergePeerMeshHistory(new[]
+            {
+                new ChatEntryDto { MessageId = idPeerB, SenderNetId = 3u, SenderName = "Peer3", Text = "B", GameDay = 1, GameTimeOfDay = 10f, Channel = (byte)ChatChannel.Global },
+                new ChatEntryDto { MessageId = idPeerA, SenderNetId = 2u, SenderName = "Peer2", Text = "A", GameDay = 1, GameTimeOfDay = 10f, Channel = (byte)ChatChannel.Global },
+            }, currentlyReadingHerald: false);
+            Assert(m.EntryCount == 2 && m.UnreadCount == 0, "First peer mesh merge should mark initial entries read");
+
+            // Slow-clock remote entry with slightly lower timestamp than LatestMessageId still raises UnreadCount, and MessageId==0 is rejected
+            Assert(m.ApplyIncoming(false, new ChatEntryDto { MessageId = 0UL, SenderNetId = 4u, SenderName = "Bad", Text = "ZeroId", GameDay = 1, GameTimeOfDay = 10f }, 2u, false, 1f) == HeraldChatModel.IncomingOutcome.None,
+                "Non-notice MessageId==0 must be ignored");
+            ulong laggingId = idPeerA - (1UL << 16);
+            Assert(m.ApplyIncoming(false, new ChatEntryDto { MessageId = laggingId, SenderNetId = 4u, SenderName = "SlowPeer", Text = "Lag", GameDay = 1, GameTimeOfDay = 10f }, 2u, false, 1f) == HeraldChatModel.IncomingOutcome.NewRemoteMessage,
+                "Slow-clock remote PeerMesh entry must still be accepted");
+            Assert(m.UnreadCount == 1, "Slow-clock remote PeerMesh entry must increment UnreadCount");
+            ulong nextLocal = m.AllocatePeerMeshMessageId(2u, 1796745600000L);
+            Assert(nextLocal > idPeerB, "AllocatePeerMeshMessageId must always order above LatestMessageId");
+
+            // Composer must refuse lone high surrogate when at exact char cap boundary, and strip dangling high surrogate on submit
+            m.CancelCompose();
+            m.BeginCompose();
+            m.Paste(new string('x', 39), 40);
+            m.AppendChar('\uD83C', 40);
+            Assert(m.TakeSubmitDraft(out string cleanDraft) && cleanDraft.Length == 39,
+                "TakeSubmitDraft must not keep dangling high surrogate at cap");
+            m.BeginCompose();
+            m.AppendChar('A');
+            m.AppendChar('\uD83C');
+            Assert(m.TakeSubmitDraft(out string cleanPartial) && cleanPartial == "A",
+                "TakeSubmitDraft must strip lone trailing high surrogate before wire encode");
+
+            // 6 axis orientations in HeraldScrollLayoutMath
+            var faces = new[]
+            {
+                new HeraldScrollLayoutMath.Vec3(0, 0, -1),
+                new HeraldScrollLayoutMath.Vec3(0, 0, 1),
+                new HeraldScrollLayoutMath.Vec3(0, 1, 0),
+                new HeraldScrollLayoutMath.Vec3(0, -1, 0),
+                new HeraldScrollLayoutMath.Vec3(1, 0, 0),
+                new HeraldScrollLayoutMath.Vec3(-1, 0, 0),
+            };
+            for (int f = 0; f < faces.Length; f++)
+            {
+                HeraldScrollLayoutMath.Vec3 viewer = faces[f];
+                HeraldScrollLayoutMath.Vec3 bSize = new HeraldScrollLayoutMath.Vec3(
+                    Math.Abs(viewer.X) > 0.5f ? 0.01f : 0.35f,
+                    Math.Abs(viewer.Y) > 0.5f ? 0.01f : 0.45f,
+                    Math.Abs(viewer.Z) > 0.5f ? 0.01f : 0.35f);
+                HeraldScrollLayoutMath.PageBasis basis = HeraldScrollLayoutMath.ComputePageBasis(
+                    new HeraldScrollLayoutMath.Vec3(0, 0, 0), bSize,
+                    new HeraldScrollLayoutMath.Vec3(0, 0, 0), new HeraldScrollLayoutMath.Vec3(0, 0, 0),
+                    hasArrows: false, viewerLocal: viewer);
+                Assert(HeraldScrollLayoutMath.Vec3.Dot(basis.FrontNormal, viewer) > 0.9f, "FrontNormal did not face viewer #" + f);
+                Assert(Math.Abs(HeraldScrollLayoutMath.Vec3.Dot(basis.Right, basis.Up)) < 1e-4f, "Basis not orthogonal #" + f);
+            }
+
+            Console.WriteLine("  [PASS] HeraldChatModel, UTF-16 safety, PeerMesh & 3D LayoutMath");
+        }
+
+        private static void RunCecilAndSymbolAudits(string repoRoot, string sailwindDir)
+        {
+            string modDll = Path.Combine(repoRoot, "bin", "Release", "SailwindHeraldChat.dll");
+            Assert(File.Exists(modDll), "Built client DLL not found: " + modDll);
+
+            string managedDir = Path.Combine(sailwindDir, "Sailwind_Data", "Managed");
+            string bepCoreDir = Path.Combine(sailwindDir, "BepInEx", "core");
+            string coopDll = Path.Combine(sailwindDir, "BepInEx", "plugins", "SailwindCoop", "SailwindCoop.dll");
+
+            using (var resolver = new DefaultAssemblyResolver())
+            {
+                resolver.AddSearchDirectory(managedDir);
+                resolver.AddSearchDirectory(bepCoreDir);
+                resolver.AddSearchDirectory(Path.GetDirectoryName(modDll));
+
+                using (var modAsm = AssemblyDefinition.ReadAssembly(modDll, new ReaderParameters { AssemblyResolver = resolver }))
+                {
+                    foreach (AssemblyNameReference r in modAsm.MainModule.AssemblyReferences)
+                    {
+                        Assert(!r.Name.Equals("SailwindCoop", StringComparison.OrdinalIgnoreCase),
+                            "Zero-dep violation: SailwindHeraldChat references SailwindCoop!");
+                    }
+
+                    // Ensure Core namespace (including nested/compiler-generated types) has zero Unity / BepInEx / HarmonyLib references.
+                    foreach (TypeDefinition topType in modAsm.MainModule.Types)
+                    {
+                        if (topType.Namespace != "SailwindHeraldChat.Core") continue;
+                        CheckCoreTypeClean(topType);
+                    }
+                }
+
+                // Verify Sailwind game symbols targeted by patches & ScrollAssets.
+                using (var gameAsm = AssemblyDefinition.ReadAssembly(Path.Combine(managedDir, "Assembly-CSharp.dll"), new ReaderParameters { AssemblyResolver = resolver }))
+                using (var vrAsm = AssemblyDefinition.ReadAssembly(Path.Combine(managedDir, "Oculus.VR.dll"), new ReaderParameters { AssemblyResolver = resolver }))
+                {
+                    TypeDefinition scrollType = FindType(gameAsm, "ShipItemScroll");
+                    Assert(HasMethod(scrollType, "OnPickup", 0) &&
+                           HasMethod(scrollType, "OnDrop", 0) &&
+                           HasMethod(scrollType, "OnScroll", 1) &&
+                           HasMethod(scrollType, "UpdateArrows", 0) &&
+                           HasField(scrollType, "page") &&
+                           HasField(scrollType, "arrowUp") &&
+                           HasField(scrollType, "arrowDown") &&
+                           HasField(scrollType, "filter") &&
+                           HasField(scrollType, "openMesh") &&
+                           HasField(scrollType, "closedMesh"),
+                        "ShipItemScroll expected members changed");
+
+                    TypeDefinition shipItemType = FindType(gameAsm, "ShipItem");
+                    Assert(HasMethod(shipItemType, "OnAltActivate", 0) &&
+                           HasMethod(shipItemType, "OnItemClick", 1) &&
+                           HasMethod(shipItemType, "Awake", 0),
+                        "ShipItem expected members changed");
+
+                    TypeDefinition inkType = FindType(gameAsm, "ShipItemInkSet");
+                    Assert(HasMethod(inkType, "AllowOnItemClick", 1), "ShipItemInkSet.AllowOnItemClick missing");
+                    Assert(FindType(gameAsm, "InventoryHotkeys") != null, "InventoryHotkeys missing");
+                    TypeDefinition startMenuType = FindType(gameAsm, "StartMenu");
+                    Assert(HasMethod(startMenuType, "LateUpdate", 0), "StartMenu.LateUpdate missing");
+                    TypeDefinition gameInputType = FindType(vrAsm, "GameInput") ?? FindType(gameAsm, "GameInput");
+                    Assert(gameInputType != null &&
+                           HasMethod(gameInputType, "GetKey", 1) &&
+                           HasMethod(gameInputType, "GetKeyDown", 1) &&
+                           HasMethod(gameInputType, "GetKeyUp", 1),
+                        "GameInput expected methods missing");
+                    TypeDefinition inputNameType = FindType(vrAsm, "InputName") ?? FindType(gameAsm, "InputName");
+                    Assert(HasField(inputNameType, "Inventory"), "InputName.Inventory missing");
+                }
+
+                // Verify SailwindCoop interop symbols on disk when present.
+                if (File.Exists(coopDll))
+                {
+                    resolver.AddSearchDirectory(Path.GetDirectoryName(coopDll));
+                    using (var coopAsm = AssemblyDefinition.ReadAssembly(coopDll, new ReaderParameters { AssemblyResolver = resolver }))
+                    {
+                        TypeDefinition tBridgeEntry = FindType(coopAsm, "SailwindCoop.ModApi.CoopModApiBridgeEntry");
+                        Assert(tBridgeEntry != null && HasMethod(tBridgeEntry, "GetApiVersion", 0) &&
+                               HasMethod(tBridgeEntry, "SendPacket", 7) &&
+                               HasMethod(tBridgeEntry, "RegisterPacketHandler", 4),
+                            "CoopModApiBridgeEntry missing expected methods in SailwindCoop.dll");
+
+                        TypeDefinition tModApi = FindType(coopAsm, "SailwindCoop.ModApi.CoopModApi");
+                        Assert(tModApi != null && HasMethod(tModApi, "TryGetModHandle", 2),
+                            "CoopModApi.TryGetModHandle missing");
+
+                        TypeDefinition tCoop = FindType(coopAsm, "SailwindCoop.Runtime.CoopBehaviour");
+                        Assert(tCoop != null && HasPropertyGetter(tCoop, "MenuTypingText") &&
+                               HasPropertyGetter(tCoop, "PlayingCoop") &&
+                               HasPropertyGetter(tCoop, "ModalOverlayOpen") &&
+                               HasPropertyGetter(tCoop, "Players") &&
+                               HasPropertyGetter(tCoop, "Net") &&
+                               HasField(tCoop, "_moneyHand"),
+                            "CoopBehaviour reflected members missing");
+
+                        TypeDefinition tMoneyHand = FindType(coopAsm, "SailwindCoop.Runtime.MoneyHandUI");
+                        Assert(HasField(tMoneyHand, "_offering"), "MoneyHandUI._offering missing");
+
+                        TypeDefinition tPlayerSync = FindType(coopAsm, "SailwindCoop.Sync.PlayerSync")
+                            ?? FindTypeBySimpleName(coopAsm, "PlayerSync");
+                        Assert(HasMethod(tPlayerSync, "TryGetRemoteVoiceRealPos", 2),
+                            "PlayerSync.TryGetRemoteVoiceRealPos missing");
+
+                        TypeDefinition tKeys = FindType(coopAsm, "SailwindCoop.Runtime.CoopKeybinds");
+                        Assert(tKeys != null && HasPropertyGetter(tKeys, "SuppressGameplayInput"),
+                            "CoopKeybinds.SuppressGameplayInput missing");
+                    }
+                }
+            }
+
+            Console.WriteLine("  [PASS] Mono.Cecil zero-SailwindCoop ref & game/interop symbol audit");
+        }
+
+        private static void RunSoloBridgeTest()
+        {
+            Assert(!CoopModBridge.IsCoopLoaded, "Solo process unexpectedly detected SailwindCoop");
+            Assert(!CoopModBridge.IsInSession, "Solo process should not be in session");
+            Assert(CoopModBridge.Topology == CoopModBridge.TopologyOffline, "Solo topology must be Offline");
+            var bridge = new CoopModBridge(HeraldProtocol.ModGuid, "Sailwind Herald Chat", "1.0.0", HeraldProtocol.SchemaVersion, CoopModBridge.PolicyClientOptional);
+            bridge.SendPacket(CoopModBridge.RouteToWorldServer, HeraldProtocol.MsgChatSend, new byte[] { 1, 2, 3 });
+            Assert(!bridge.TryGetState(CoopModBridge.ScopeGlobal, 1, out _, out _), "TryGetState in Solo empty store should return false");
+            Assert(bridge.SetState(CoopModBridge.ScopeGlobal, 1, new byte[] { 9, 8 }), "Solo SetState should succeed");
+            Assert(bridge.TryGetState(CoopModBridge.ScopeGlobal, 1, out byte[] got, out _) && got.Length == 2, "Solo TryGetState mismatch");
+            Console.WriteLine("  [PASS] Solo CoopModBridge loopback");
+        }
+
+        private static void RunBoundBridgeAppDomainTest(string repoRoot)
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "herald_bound_smoke_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string stubDll = Path.Combine(tempDir, "SailwindCoop.dll");
+                CompileModApiStubAssembly(stubDll);
+
+                string domainBase = Path.GetDirectoryName(typeof(Program).Assembly.Location);
+                var setup = new AppDomainSetup { ApplicationBase = domainBase };
+                AppDomain dom = AppDomain.CreateDomain("HeraldBoundDomain", null, setup);
+                try
+                {
+                    var runner = (BoundDomainRunner)dom.CreateInstanceAndUnwrap(
+                        typeof(BoundDomainRunner).Assembly.FullName,
+                        typeof(BoundDomainRunner).FullName);
+                    runner.Execute(stubDll, repoRoot);
+                }
+                finally
+                {
+                    AppDomain.Unload(dom);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+            Console.WriteLine("  [PASS] Bound AppDomain CoopModBridge registration & packet routing");
+        }
+
+        private static void CompileModApiStubAssembly(string outPath)
+        {
+            const string src = @"
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace SailwindCoop.ModApi
+{
+    public static class CoopModApiBridgeEntry
+    {
+        public static bool InSession;
+        public static byte ActiveTopology;
+        public static Action<byte, uint, Guid, bool, bool> OnStarted;
+        public static Action<string> OnEnded;
+        public static Action<float> OnTick;
+        public static readonly Dictionary<string, Action<uint, ushort, bool, byte[]>> Handlers =
+            new Dictionary<string, Action<uint, ushort, bool, byte[]>>();
+        public static readonly List<string> SentLog = new List<string>();
+
+        public static int GetApiVersion() { return 1; }
+        public static bool IsInSession() { return InSession; }
+        public static byte GetTopology() { return ActiveTopology; }
+
+        public static uint RegisterMod(string guid, string name, string ver, ushort schema, byte req, uint fp)
+        {
+            return string.IsNullOrEmpty(guid) ? 0u : 12345u;
+        }
+
+        public static bool SetLifecycleCallbacks(
+            string guid,
+            Action<byte, uint, Guid, bool, bool> onStart,
+            Action<string> onEnd,
+            Action<ushort, Guid, byte, double, double> onVAcq,
+            Action<ushort, Guid, string> onVRel,
+            Action<ushort, Guid> onVPrewarm,
+            Action<float> onTick)
+        {
+            OnStarted = onStart;
+            OnEnded = onEnd;
+            OnTick = onTick;
+            return true;
+        }
+
+        public static bool RegisterPacketHandler(string guid, ushort msgId, bool reliable, Action<uint, ushort, bool, byte[]> handler)
+        {
+            Handlers[guid + "":"" + msgId + "":"" + reliable] = handler;
+            return true;
+        }
+
+        public static void SendPacket(string guid, byte target, ushort msgId, uint targetNet, ushort scopeRef, bool reliable, byte[] raw)
+        {
+            SentLog.Add(target + "":"" + msgId + "":"" + targetNet + "":"" + scopeRef + "":"" + (raw != null ? raw.Length : 0));
+        }
+
+        public static bool TryGetState(string g, byte sc, ushort k, ushort b, uint i, Guid p, string sk, out byte[] v, out uint r) { v = null; r = 0; return false; }
+        public static bool SetState(string g, byte sc, ushort k, ushort b, uint i, Guid p, string sk, byte[] v, byte vis) { return false; }
+        public static Guid SubmitSingleCas(string g, byte sc, ushort k, ushort b, uint i, Guid p, string sk, byte[] v, uint exp, Action<Guid, ulong, byte, uint[], string> cb) { return Guid.Empty; }
+        public static bool RegisterStateChangedCallback(string g, Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> cb) { return true; }
+        public static bool SimulatesBoat(string g, ushort b) { return false; }
+        public static bool CanControlItem(string g, uint i) { return false; }
+        public static bool TryGetBoatIndex(string g, Transform t, out ushort b) { b = 0; return false; }
+        public static bool TryGetBoatBody(string g, ushort b, out Transform t) { t = null; return false; }
+        public static bool TryGetItemId(string g, Component c, out uint i) { i = 0; return false; }
+        public static bool TryGetItem(string g, uint i, out GameObject go) { go = null; return false; }
+        public static bool TrySetItemPoseSafe(string g, uint i, Vector3 p, Quaternion r, bool kin) { return false; }
+        public static Transform GetLocalPlayerRenderBody(string g) { return null; }
+        public static Vector3 ToRealPos(Vector3 v) { return v; }
+        public static Vector3 ToLocalPos(Vector3 v) { return v; }
+        public static void ToBoatLocal(string g, ushort b, Vector3 wp, Quaternion wr, out Vector3 lp, out Quaternion lr) { lp = wp; lr = wr; }
+        public static bool TryToBoatWorld(string g, ushort b, Vector3 lp, Quaternion lr, out Vector3 wp, out Quaternion wr) { wp = lp; wr = lr; return false; }
+        public static uint AcquireVesselLink(string g, ushort a, ushort b, string reason, float ttl) { return 0u; }
+        public static void ReleaseVesselLink(uint lease) { }
+        public static uint SendMediaStream(string g, uint target, byte kind, byte[] data) { return 0u; }
+        public static bool RegisterStreamHandler(string g, byte kind, Action<uint, uint, byte, byte[]> h) { return true; }
+        public static void RunGuarded(string g, Action body) { if (body != null) body(); }
+
+        public static void SimulateSessionStart(byte topo, uint netId, Guid pid, bool leader, bool auth)
+        {
+            InSession = true;
+            ActiveTopology = topo;
+            if (OnStarted != null) OnStarted(topo, netId, pid, leader, auth);
+        }
+
+        public static void DeliverInbound(string guid, uint senderNet, ushort msgId, bool reliable, byte[] payload)
+        {
+            Action<uint, ushort, bool, byte[]> h;
+            if (Handlers.TryGetValue(guid + "":"" + msgId + "":"" + reliable, out h))
+                h(senderNet, msgId, reliable, payload);
+        }
+    }
+}
+";
+            using (var provider = new CSharpCodeProvider())
+            {
+                var cp = new CompilerParameters
+                {
+                    GenerateExecutable = false,
+                    OutputAssembly = outPath,
+                };
+                cp.ReferencedAssemblies.Add("System.dll");
+                cp.ReferencedAssemblies.Add("System.Core.dll");
+                cp.ReferencedAssemblies.Add(typeof(UnityEngine.Vector3).Assembly.Location);
+                cp.ReferencedAssemblies.Add(typeof(UnityEngine.Component).Assembly.Location);
+                CompilerResults res = provider.CompileAssemblyFromSource(cp, src);
+                if (res.Errors.HasErrors)
+                {
+                    var sb = new StringBuilder();
+                    foreach (CompilerError err in res.Errors) sb.AppendLine(err.ToString());
+                    throw new Exception("Failed to compile ModApi stub:\n" + sb);
+                }
+            }
+        }
+
+        public sealed class BoundDomainRunner : MarshalByRefObject
+        {
+            public void Execute(string stubDllPath, string repoRoot)
+            {
+                _ = repoRoot;
+                Assembly stubAsm = Assembly.LoadFrom(stubDllPath);
+                Type entry = stubAsm.GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry");
+
+                if (!CoopModBridge.IsCoopLoaded)
+                    throw new Exception("Bound domain did not detect CoopModBridge stub");
+
+                var bridge = new CoopModBridge(
+                    HeraldProtocol.ModGuid,
+                    "Sailwind Herald Chat",
+                    "1.0.0",
+                    HeraldProtocol.SchemaVersion,
+                    CoopModBridge.PolicyClientOptional);
+
+                bool startedSeen = false;
+                byte seenTopo = 0;
+                uint seenNet = 0;
+                bridge.SessionStarted += (topo, netId, pid, leader, auth) =>
+                {
+                    startedSeen = true;
+                    seenTopo = topo;
+                    seenNet = netId;
+                };
+
+                ChatDeliverMsg delivered = null;
+                bridge.RegisterPacketHandler(HeraldProtocol.MsgChatDeliver, true, (sender, msgId, rel, bytes) =>
+                {
+                    delivered = HeraldProtocol.DecodeChatDeliver(bytes);
+                });
+
+                entry.GetMethod("SimulateSessionStart").Invoke(null, new object[]
+                {
+                    CoopModBridge.TopologyDedicated, 5u, Guid.NewGuid(), false, false
+                });
+                if (!startedSeen || seenTopo != CoopModBridge.TopologyDedicated || seenNet != 5u)
+                    throw new Exception("SessionStarted callback not raised cleanly in bound domain");
+
+                byte[] reqBytes = HeraldProtocol.EncodeChatSend(new ChatSendMsg
+                {
+                    Channel = (byte)ChatChannel.Global,
+                    MediumKind = (byte)ChatMediumKind.Scroll,
+                    ClientNonce = 1u,
+                    Text = "Smoke Ahoy",
+                });
+                bridge.SendPacket(CoopModBridge.RouteToWorldServer, HeraldProtocol.MsgChatSend, reqBytes, reliable: true);
+
+                var sent = (List<string>)entry.GetField("SentLog").GetValue(null);
+                if (sent.Count != 1 || !sent[0].StartsWith("0:" + HeraldProtocol.MsgChatSend + ":"))
+                    throw new Exception("Expected outbound RouteToWorldServer log entry, got: " + string.Join(",", sent));
+
+                byte[] deliverBytes = HeraldProtocol.EncodeChatDeliver(new ChatDeliverMsg
+                {
+                    IsNotice = false,
+                    Entry = new ChatEntryDto
+                    {
+                        MessageId = 99UL,
+                        GameDay = 4,
+                        GameTimeOfDay = 8.25f,
+                        SenderNetId = 1u,
+                        SenderName = "Server",
+                        SenderRegion = (byte)ChatRegionKind.Aestrin,
+                        Channel = (byte)ChatChannel.Global,
+                        MediumKind = (byte)ChatMediumKind.Scroll,
+                        Text = "Bound packet OK",
+                    }
+                });
+                entry.GetMethod("DeliverInbound").Invoke(null, new object[]
+                {
+                    HeraldProtocol.ModGuid, 1u, HeraldProtocol.MsgChatDeliver, true, deliverBytes
+                });
+                if (delivered == null || delivered.Entry.Text != "Bound packet OK")
+                    throw new Exception("Inbound MsgChatDeliver did not decode cleanly in bound domain");
+            }
+        }
+
+        private static void CheckCoreTypeClean(TypeDefinition td)
+        {
+            Assert(td.BaseType == null || !td.BaseType.FullName.StartsWith("UnityEngine."),
+                "Core type inherits UnityEngine: " + td.FullName);
+            foreach (MethodDefinition m in td.Methods)
+            {
+                if (!m.HasBody) continue;
+                foreach (var ins in m.Body.Instructions)
+                {
+                    if (ins.Operand is MemberReference mr && mr.DeclaringType != null)
+                    {
+                        string ns = mr.DeclaringType.Namespace ?? "";
+                        Assert(!ns.StartsWith("UnityEngine") &&
+                               !ns.StartsWith("BepInEx") &&
+                               !ns.StartsWith("HarmonyLib") &&
+                               !ns.StartsWith("Harmony"),
+                            "Core method " + td.FullName + "." + m.Name + " references " + mr.DeclaringType.FullName);
+                    }
+                }
+            }
+            if (td.HasNestedTypes)
+            {
+                foreach (TypeDefinition nt in td.NestedTypes)
+                    CheckCoreTypeClean(nt);
+            }
+        }
+
+        private static TypeDefinition FindType(AssemblyDefinition asm, string fullName)
+        {
+            foreach (TypeDefinition t in asm.MainModule.Types)
+            {
+                if (t.FullName == fullName) return t;
+            }
+            return null;
+        }
+
+        private static TypeDefinition FindTypeBySimpleName(AssemblyDefinition asm, string name)
+        {
+            foreach (TypeDefinition t in asm.MainModule.Types)
+            {
+                if (t.Name == name) return t;
+            }
+            return null;
+        }
+
+        private static bool HasMethod(TypeDefinition t, string name, int paramCount)
+        {
+            if (t == null) return false;
+            foreach (MethodDefinition m in t.Methods)
+            {
+                if (m.Name == name && m.Parameters.Count == paramCount)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool HasField(TypeDefinition t, string name)
+        {
+            if (t == null) return false;
+            foreach (FieldDefinition f in t.Fields)
+            {
+                if (f.Name == name) return true;
+            }
+            return false;
+        }
+
+        private static bool HasPropertyGetter(TypeDefinition t, string propName)
+            => HasMethod(t, "get_" + propName, 0);
+    }
+}

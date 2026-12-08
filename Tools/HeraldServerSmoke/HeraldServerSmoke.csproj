@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <SailwindCoopServerDll Condition="'$(SailwindCoopServerDll)'=='' And Exists('$(MSBuildProjectDirectory)\..\..\..\SailwindCoop\Server\bin\Release\net10.0\SailwindCoop.Server.dll')">$(MSBuildProjectDirectory)\..\..\..\SailwindCoop\Server\bin\Release\net10.0\SailwindCoop.Server.dll</SailwindCoopServerDll>
+    <SailwindCoopServerDll Condition="'$(SailwindCoopServerDll)'==''">D:\SteamLibrary\steamapps\common\Sailwind\SailwindCoop\Server\bin\Release\net10.0\SailwindCoop.Server.dll</SailwindCoopServerDll>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\ServerPlugin\SailwindHeraldChat.ServerPlugin.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="SailwindCoop.Server">
+      <HintPath>$(SailwindCoopServerDll)</HintPath>
+    </Reference>
+  </ItemGroup>
+
+</Project>

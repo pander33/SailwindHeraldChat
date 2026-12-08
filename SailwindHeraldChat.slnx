@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="SailwindHeraldChat.csproj" />
+  <Project Path="ServerPlugin\SailwindHeraldChat.ServerPlugin.csproj" />
+  <Folder Name="/Tools/">
+    <Project Path="Tools\HeraldClientSmoke\HeraldClientSmoke.csproj" />
+    <Project Path="Tools\HeraldServerSmoke\HeraldServerSmoke.csproj" />
+  </Folder>
+</Solution>

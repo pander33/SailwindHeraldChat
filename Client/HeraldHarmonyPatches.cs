@@ -1,0 +1,201 @@
+using System;
+using System.Reflection;
+using BepInEx.Logging;
+using HarmonyLib;
+using SailwindHeraldChat.ModBridge;
+
+namespace SailwindHeraldChat.Client
+{
+    /// <summary>
+    /// Installs Sailwind game Harmony patches for ShipItemScroll, ShipItemInkSet, GameInput,
+    /// InventoryHotkeys, and ShipItem tracking. All handlers wrap exceptions defensively.
+    /// </summary>
+    internal static class HeraldHarmonyPatches
+    {
+        public static void Apply(Harmony harmony, ManualLogSource log)
+        {
+            if (harmony == null) return;
+            int installed = 0;
+            int total = 0;
+
+            installed += TryPatch(harmony, log, ref total, typeof(ShipItemScroll), "OnPickup", Type.EmptyTypes,
+                postfix: nameof(PostScrollPickup));
+            installed += TryPatch(harmony, log, ref total, typeof(ShipItemScroll), "OnDrop", Type.EmptyTypes,
+                postfix: nameof(PostScrollDrop));
+            installed += TryPatch(harmony, log, ref total, typeof(ShipItemScroll), "OnScroll", new[] { typeof(float) },
+                prefix: nameof(PreScrollWheel));
+            installed += TryPatch(harmony, log, ref total, typeof(ShipItem), "OnAltActivate", Type.EmptyTypes,
+                prefix: nameof(PreShipItemAltActivate));
+            installed += TryPatch(harmony, log, ref total, typeof(ShipItemInkSet), "AllowOnItemClick", new[] { typeof(GoPointerButton) },
+                postfix: nameof(PostInkSetAllowOnItemClick));
+            installed += TryPatch(harmony, log, ref total, typeof(ShipItem), "OnItemClick", new[] { typeof(PickupableItem) },
+                prefix: nameof(PreShipItemOnItemClick));
+            installed += TryPatch(harmony, log, ref total, typeof(GameInput), "GetKey", new[] { typeof(InputName) },
+                prefix: nameof(PreGameInputBool));
+            installed += TryPatch(harmony, log, ref total, typeof(GameInput), "GetKeyDown", new[] { typeof(InputName) },
+                prefix: nameof(PreGameInputBool));
+            installed += TryPatch(harmony, log, ref total, typeof(GameInput), "GetKeyUp", new[] { typeof(InputName) },
+                prefix: nameof(PreGameInputBool));
+            installed += TryPatch(harmony, log, ref total, typeof(InventoryHotkeys), "Update", Type.EmptyTypes,
+                prefix: nameof(PreInventoryHotkeysUpdate));
+            installed += TryPatch(harmony, log, ref total, typeof(ShipItem), "Awake", Type.EmptyTypes,
+                postfix: nameof(PostShipItemAwake));
+            installed += TryPatch(harmony, log, ref total, typeof(StartMenu), "LateUpdate", Type.EmptyTypes,
+                prefix: nameof(PreStartMenuLateUpdate));
+
+            log?.LogInfo("[HeraldChat] Game hooks installed: " + installed + "/" + total);
+            CoopRuntimeInterop.InstallOptionalPatches(harmony, log);
+        }
+
+        private static int TryPatch(
+            Harmony harmony,
+            ManualLogSource log,
+            ref int total,
+            Type targetType,
+            string methodName,
+            Type[] paramTypes,
+            string prefix = null,
+            string postfix = null)
+        {
+            total++;
+            try
+            {
+                MethodInfo method = AccessTools.Method(targetType, methodName, paramTypes);
+                if (method == null)
+                {
+                    log?.LogWarning("[HeraldChat] Missing patch target: " + targetType.Name + "." + methodName);
+                    return 0;
+                }
+                HarmonyMethod pre = prefix != null ? new HarmonyMethod(typeof(HeraldHarmonyPatches), prefix) : null;
+                HarmonyMethod post = postfix != null ? new HarmonyMethod(typeof(HeraldHarmonyPatches), postfix) : null;
+                harmony.Patch(method, prefix: pre, postfix: post);
+                return 1;
+            }
+            catch (Exception e)
+            {
+                log?.LogWarning("[HeraldChat] Failed to patch " + targetType.Name + "." + methodName + ": " + e.Message);
+                return 0;
+            }
+        }
+
+        private static void PostShipItemAwake(ShipItem __instance)
+        {
+            try { HeraldItemTracker.RegisterIfRelevant(__instance); }
+            catch { }
+        }
+
+        private static void PostScrollPickup(ShipItemScroll __instance)
+        {
+            try
+            {
+                HeraldChatController ctrl = HeraldChatController.Active;
+                if (ctrl != null) ctrl.OnScrollPickup(__instance);
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] PostScrollPickup: " + e.Message); }
+        }
+
+        private static void PostScrollDrop(ShipItemScroll __instance)
+        {
+            try
+            {
+                HeraldChatController ctrl = HeraldChatController.Active;
+                if (ctrl != null) ctrl.OnScrollDrop(__instance);
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] PostScrollDrop: " + e.Message); }
+        }
+
+        private static bool PreScrollWheel(ShipItemScroll __instance, float __0)
+        {
+            try
+            {
+                HeraldChatController ctrl = HeraldChatController.Active;
+                if (ctrl != null && ctrl.TryHandleScrollWheel(__instance, __0))
+                    return false;
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] PreScrollWheel: " + e.Message); }
+            return true;
+        }
+
+        private static bool PreShipItemAltActivate(ShipItem __instance)
+        {
+            if (!(__instance is ShipItemScroll scroll)) return true;
+            try
+            {
+                HeraldChatController ctrl = HeraldChatController.Active;
+                if (ctrl != null && ctrl.TryHandleScrollAltActivate(scroll))
+                    return false;
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] PreShipItemAltActivate: " + e.Message); }
+            return true;
+        }
+
+        private static void PostInkSetAllowOnItemClick(GoPointerButton __0, ref bool __result)
+        {
+            if (__result) return;
+            try
+            {
+                if (__0 is ShipItemScroll scroll && scroll.sold)
+                {
+                    HeraldChatController ctrl = HeraldChatController.Active;
+                    if (ctrl != null && ctrl.CanAllowInkClickOnScroll())
+                        __result = true;
+                }
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] PostInkSetAllowOnItemClick: " + e.Message); }
+        }
+
+        private static bool PreShipItemOnItemClick(ShipItem __instance, PickupableItem __0, ref bool __result)
+        {
+            if (!(__instance is ShipItemScroll scroll) || !(__0 is ShipItemInkSet ink))
+                return true;
+            try
+            {
+                HeraldChatController ctrl = HeraldChatController.Active;
+                if (ctrl != null && ctrl.TryHandleInkClickOnScroll(scroll, ink))
+                {
+                    __result = false;
+                    return false;
+                }
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] PreShipItemOnItemClick: " + e.Message); }
+            return true;
+        }
+
+        private static bool PreGameInputBool(InputName __0, ref bool __result)
+        {
+            if (HeraldChatController.IsComposingFast)
+            {
+                __result = false;
+                return false;
+            }
+            if (__0 == InputName.Inventory && !GameState.inCursorMenu && HeraldChatController.SuppressInventoryTabFast)
+            {
+                __result = false;
+                return false;
+            }
+            return true;
+        }
+
+        private static bool PreInventoryHotkeysUpdate()
+        {
+            if (HeraldChatController.IsComposingFast) return false;
+            return true;
+        }
+
+        private static bool PreStartMenuLateUpdate()
+        {
+            try
+            {
+                if ((UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Escape) ||
+                     UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.F10) ||
+                     UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.JoystickButton6)) &&
+                    (HeraldChatController.IsComposingFast || HeraldChatController.IsEscapeConsumedThisFrame()))
+                {
+                    return false;
+                }
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] PreStartMenuLateUpdate: " + e.Message); }
+            return true;
+        }
+    }
+}
