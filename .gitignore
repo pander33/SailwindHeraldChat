@@ -1,0 +1,22 @@
+# Build artifacts
+bin/
+obj/
+out/
+dist/
+publish/
+*.dll
+*.exe
+*.pdb
+*.mdb
+*.zip
+*.nupkg
+
+# IDE / Editor
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+.DS_Store
+Thumbs.db
