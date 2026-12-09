@@ -268,6 +268,26 @@ namespace SailwindHeraldChat.Core
             return r;
         }
 
+        public bool CanSubmitRateLimitPeek(Guid playerId, long nowUtcMs)
+        {
+            lock (_lock)
+            {
+                if (!_config.ChatEnabled) return false;
+                int limit = Math.Max(1, _config.ChatRateLimitPer10s);
+                if (!_rateWindows.TryGetValue(playerId, out Queue<long> q))
+                    return true;
+                while (q.Count > 0)
+                {
+                    long oldest = q.Peek();
+                    if (oldest > nowUtcMs || nowUtcMs - oldest >= RateWindowMs)
+                        q.Dequeue();
+                    else
+                        break;
+                }
+                return q.Count < limit;
+            }
+        }
+
         public bool TrySubmitPlayerMessage(
             Guid senderPlayerId,
             uint senderNetId,

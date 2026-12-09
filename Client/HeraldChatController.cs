@@ -53,6 +53,8 @@ namespace SailwindHeraldChat.Client
         private ShipItemScroll _deskScroll;
         private bool _hasInkNearby;
         private bool _hasTotemNearby;
+        private uint _nearbyInkItemId;
+        private uint _nearbyTotemItemId;
         private float _nextProximityAt;
         private float _nextBadgeAt;
         private float _lastAlertSoundAt = -99f;
@@ -92,6 +94,7 @@ namespace SailwindHeraldChat.Client
             _bridge = bridge;
             _log = log;
             Active = this;
+            CoopRuntimeInterop.BindBridge(_bridge);
 
             if (_bridge != null)
             {
@@ -227,7 +230,9 @@ namespace SailwindHeraldChat.Client
 
         public bool TryHandleInkClickOnScroll(ShipItemScroll scroll, ShipItemInkSet ink)
         {
-            if (scroll == null || ink == null || !scroll.sold || !CanUseHeraldInCurrentMode())
+            if (scroll == null || ink == null || !scroll.sold || !ink.sold || !CanUseHeraldInCurrentMode())
+                return false;
+            if (!CanStartComposing())
                 return false;
             if (!_model.ChatEnabled && _model.EntryCount == 0)
                 return false;
@@ -247,7 +252,7 @@ namespace SailwindHeraldChat.Client
 
             _model.MarkAllRead();
             _model.SnapToLatest();
-            ProbeNearbyItems();
+            ProbeNearbyItems(preferredInk: ink);
             if (_model.ChatEnabled)
                 BeginComposeInternal();
             else
@@ -420,6 +425,7 @@ namespace SailwindHeraldChat.Client
 
             IsComposingFast = _model.IsComposing;
             SuppressInventoryTabFast = readingHerald && _model.AllowCrewChannel && CanStartComposing();
+            CoopRuntimeInterop.UpdateInputCapture(_model.IsComposing, consumedEscapeThisFrame: ConsumedEscapeThisFrame);
         }
 
         public void Clear()
@@ -435,6 +441,8 @@ namespace SailwindHeraldChat.Client
             _deskScroll = null;
             _hasInkNearby = false;
             _hasTotemNearby = false;
+            _nearbyInkItemId = 0u;
+            _nearbyTotemItemId = 0u;
             _heraldHintShown = false;
             _p2pHostEngine = null;
             _cachedPointer = null;
@@ -462,6 +470,7 @@ namespace SailwindHeraldChat.Client
                 _bridge.SessionEnded -= OnSessionEnded;
             }
             Clear();
+            CoopRuntimeInterop.BindBridge(null);
             HeraldScrollAssets.DisposeStatic();
             if (ReferenceEquals(Active, this))
                 Active = null;
@@ -993,14 +1002,11 @@ namespace SailwindHeraldChat.Client
 
         private string ResolvePeerDisplayName(uint netId)
         {
-            if (CoopRuntimeInterop.TryGetPlayerInfo(HeraldProtocol.ModGuid, netId, out string apiName, out _, out _) &&
-                !string.IsNullOrWhiteSpace(apiName))
+            if (CoopRuntimeInterop.TryGetPeerName(HeraldProtocol.ModGuid, netId, out string name) &&
+                !string.IsNullOrWhiteSpace(name))
             {
-                return HeraldChatEngine.SanitizeSenderName(apiName);
+                return HeraldChatEngine.SanitizeSenderName(name);
             }
-            string rosterName = CoopRuntimeInterop.ResolveMemberNameFallback(netId);
-            if (!string.IsNullOrWhiteSpace(rosterName))
-                return HeraldChatEngine.SanitizeSenderName(rosterName);
             return netId == 1u ? "Host" : "Sailor";
         }
 
@@ -1021,8 +1027,8 @@ namespace SailwindHeraldChat.Client
         {
             if (Input.GetKeyDown(KeyCode.Escape))
             {
-                CancelComposeInternal();
                 _escapeConsumedFrame = Time.frameCount;
+                CancelComposeInternal(consumedEscapeThisFrame: true);
                 RenderActiveSurface();
                 return;
             }
@@ -1067,10 +1073,12 @@ namespace SailwindHeraldChat.Client
             if (!_model.TakeSubmitDraft(out string text))
             {
                 IsComposingFast = false;
+                CoopRuntimeInterop.UpdateInputCapture(composing: false, consumedEscapeThisFrame: false);
                 RenderActiveSurface();
                 return;
             }
             IsComposingFast = false;
+            CoopRuntimeInterop.UpdateInputCapture(composing: false, consumedEscapeThisFrame: false);
 
             ProbeNearbyItems();
             ChatMediumKind medium = (_hasInkNearby && _hasTotemNearby) ? ChatMediumKind.ScrollWithInkAndTotem
@@ -1109,6 +1117,8 @@ namespace SailwindHeraldChat.Client
                     MediumKind = (byte)medium,
                     ClientNonce = ++_clientNonce,
                     Text = text,
+                    InkItemId = _hasInkNearby ? _nearbyInkItemId : 0u,
+                    TotemItemId = _hasTotemNearby ? _nearbyTotemItemId : 0u,
                 };
 
                 switch (_transportMode)
@@ -1203,12 +1213,14 @@ namespace SailwindHeraldChat.Client
             _composeStartFrame = Time.frameCount;
             _model.BeginCompose();
             IsComposingFast = true;
+            CoopRuntimeInterop.UpdateInputCapture(composing: true, consumedEscapeThisFrame: false);
         }
 
-        private void CancelComposeInternal()
+        private void CancelComposeInternal(bool consumedEscapeThisFrame = false)
         {
             _model.CancelCompose();
             IsComposingFast = false;
+            CoopRuntimeInterop.UpdateInputCapture(composing: false, consumedEscapeThisFrame: consumedEscapeThisFrame);
         }
 
         private void CloseDeskScroll()
@@ -1248,6 +1260,8 @@ namespace SailwindHeraldChat.Client
             {
                 return false;
             }
+            if (CoopRuntimeInterop.UsingOfficialBridgeV2)
+                return !CoopRuntimeInterop.IsExternalCoopUiBlockingStart();
             if (CoopRuntimeInterop.IsExternalCoopUiBlockingStart() ||
                 CoopRuntimeInterop.IsWorldGameplayPaused() ||
                 CoopRuntimeInterop.IsMoneyHandOffering())
@@ -1270,8 +1284,11 @@ namespace SailwindHeraldChat.Client
             {
                 return false;
             }
+            if (CoopRuntimeInterop.UsingOfficialBridgeV2)
+                return !CoopRuntimeInterop.IsExternalCoopUiBlockingContinue();
             if (CoopRuntimeInterop.IsExternalCoopUiBlockingContinue() ||
-                CoopRuntimeInterop.IsWorldGameplayPaused())
+                CoopRuntimeInterop.IsWorldGameplayPaused() ||
+                CoopRuntimeInterop.IsMoneyHandOffering())
             {
                 return false;
             }
@@ -1343,11 +1360,39 @@ namespace SailwindHeraldChat.Client
             _unreadBadges.Clear();
         }
 
-        private void ProbeNearbyItems()
+        private void ProbeNearbyItems(ShipItemInkSet preferredInk = null)
         {
             bool foundInk = false;
             bool foundTotem = false;
+            uint inkItemId = 0u;
+            uint totemItemId = 0u;
 
+            // Priority 1: Explicit ink used to click the scroll, and local player's hand-held item.
+            if (preferredInk != null && preferredInk.sold)
+            {
+                foundInk = true;
+                if (_bridge != null && _bridge.TryGetItemId(preferredInk, out uint prefId))
+                    inkItemId = prefId;
+            }
+
+            ShipItem heldItem = GetLocalHeldShipItem();
+            if (heldItem != null && heldItem.sold)
+            {
+                if (heldItem is ShipItemInkSet)
+                {
+                    foundInk = true;
+                    if (inkItemId == 0u && _bridge != null && _bridge.TryGetItemId(heldItem, out uint iid))
+                        inkItemId = iid;
+                }
+                else if (heldItem is ShipItemTotem && heldItem.health > -1f)
+                {
+                    foundTotem = true;
+                    if (totemItemId == 0u && _bridge != null && _bridge.TryGetItemId(heldItem, out uint tid))
+                        totemItemId = tid;
+                }
+            }
+
+            // Priority 2: Local belt inventory slots (authoritative PlayerBelt owned by local player).
             GPButtonInventorySlot[] slots = GPButtonInventorySlot.inventorySlots;
             if (slots != null)
             {
@@ -1357,38 +1402,74 @@ namespace SailwindHeraldChat.Client
                     if (slot == null || slot.currentItem == null) continue;
                     ShipItem item = slot.currentItem;
                     if (!item.sold) continue;
-                    if (item is ShipItemInkSet) foundInk = true;
-                    else if (item is ShipItemTotem && item.health > -1f) foundTotem = true;
+                    if (item is ShipItemInkSet)
+                    {
+                        foundInk = true;
+                        if (inkItemId == 0u && _bridge != null && _bridge.TryGetItemId(item, out uint iid))
+                            inkItemId = iid;
+                    }
+                    else if (item is ShipItemTotem && item.health > -1f)
+                    {
+                        foundTotem = true;
+                        if (totemItemId == 0u && _bridge != null && _bridge.TryGetItemId(item, out uint tid))
+                            totemItemId = tid;
+                    }
                 }
             }
 
-            Transform observer = CoopRuntimeInterop.ResolveLocalObserverTransform(_bridge);
-            Transform localBoat = CoopRuntimeInterop.GetLocalBoat();
-
-            HeraldItemTracker.SnapshotRelevant(_itemScratch);
-            for (int i = 0; i < _itemScratch.Count; i++)
+            // Priority 3: Nearby / same-boat world items (skip items held by another pointer or with non-local owner if avoidable).
+            if (!foundInk || !foundTotem || (_bridge != null && (inkItemId == 0u || totemItemId == 0u)))
             {
-                ShipItem item = _itemScratch[i];
-                if (item == null || !item.sold) continue;
+                Transform observer = CoopRuntimeInterop.ResolveLocalObserverTransform(_bridge);
+                Transform localBoat = CoopRuntimeInterop.GetLocalBoat();
 
-                bool isInk = item is ShipItemInkSet;
-                bool isTotem = item is ShipItemTotem && item.health > -1f;
-                if (!isInk && !isTotem) continue;
-
-                bool sameBoat = localBoat != null && item.currentActualBoat == localBoat;
-                bool nearPlayer = observer != null &&
-                    (item.transform.position - observer.position).sqrMagnitude <= (isTotem ? TotemNearbyRadiusSq : InkNearbyRadiusSq);
-                if (sameBoat || nearPlayer || (item.held != null && observer != null &&
-                    (item.transform.position - observer.position).sqrMagnitude <= InkNearbyRadiusSq))
+                HeraldItemTracker.SnapshotRelevant(_itemScratch);
+                for (int i = 0; i < _itemScratch.Count; i++)
                 {
-                    if (isInk) foundInk = true;
-                    if (isTotem) foundTotem = true;
+                    ShipItem item = _itemScratch[i];
+                    if (item == null || !item.sold) continue;
+                    if (item == heldItem) continue;
+                    if (item.held != null) continue;
+
+                    bool isInk = item is ShipItemInkSet;
+                    bool isTotem = item is ShipItemTotem && item.health > -1f;
+                    if (!isInk && !isTotem) continue;
+
+                    bool sameBoat = localBoat != null && item.currentActualBoat == localBoat;
+                    bool nearPlayer = observer != null &&
+                        (item.transform.position - observer.position).sqrMagnitude <= (isTotem ? TotemNearbyRadiusSq : InkNearbyRadiusSq);
+                    if (sameBoat || nearPlayer)
+                    {
+                        if (isInk)
+                        {
+                            foundInk = true;
+                            if (inkItemId == 0u && _bridge != null && _bridge.TryGetItemId(item, out uint iid))
+                                inkItemId = iid;
+                        }
+                        if (isTotem)
+                        {
+                            foundTotem = true;
+                            if (totemItemId == 0u && _bridge != null && _bridge.TryGetItemId(item, out uint tid))
+                                totemItemId = tid;
+                        }
+                    }
+                    if (foundInk && foundTotem && (_bridge == null || (inkItemId != 0u && totemItemId != 0u)))
+                        break;
                 }
-                if (foundInk && foundTotem) break;
             }
 
             _hasInkNearby = foundInk;
             _hasTotemNearby = foundTotem;
+            _nearbyInkItemId = foundInk ? inkItemId : 0u;
+            _nearbyTotemItemId = foundTotem ? totemItemId : 0u;
+        }
+
+        private ShipItem GetLocalHeldShipItem()
+        {
+            if (_cachedPointer == null)
+                _cachedPointer = UnityEngine.Object.FindObjectOfType<GoPointer>();
+            if (_cachedPointer == null) return null;
+            return _cachedPointer.GetHeldItem() as ShipItem;
         }
 
         private bool HasOwnedScrollAvailable()

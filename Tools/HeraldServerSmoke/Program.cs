@@ -138,23 +138,34 @@ internal static class Program
                ctx.SentCountFor(pCara.NetId, HeraldProtocol.MsgChatDeliver) == 0,
             "crewB secret must go only to Bob before Cara joins crewB");
 
-        // Cara switches crewA -> crewB, AND a fourth peer (Dave) joins BEFORE the 1s TickAll poll runs!
+        // Cara switches crewA -> crewB via real-time ISailwindServerCrewObserver (instant scrub without TickAll!)
+        ctx.ClearPackets();
+        wCara.CrewId = crewB;
+        host.NotifyPlayerCrewChanged(new PlayerCrewChangedContext
+        {
+            PlayerId = idCara,
+            PreviousCrewId = crewA,
+            NewCrewId = crewB,
+            Reason = "join_crew",
+        });
+
+        List<SentPacket> caraScrubPkts = ctx.TakePacketsFor(pCara.NetId);
+        Assert(caraScrubPkts.Count == 1 && caraScrubPkts[0].MessageId == HeraldProtocol.MsgChatHistory,
+            "Expected immediate history scrub pushed to Cara via ISailwindServerCrewObserver");
+        ChatHistoryMsg scrubbed = HeraldProtocol.DecodeChatHistory(caraScrubPkts[0].Payload);
+        for (int i = 0; i < scrubbed.Entries.Length; i++)
+            Assert(scrubbed.Entries[i].Channel != (byte)ChatChannel.Crew,
+                "Cara must see neither old crewA history nor pre-join crewB history");
+
+        // Dave joins afterwards and receives clean history without disturbing Cara
         Guid idDave = Guid.NewGuid();
         var pDave = new PeerSessionSnapshot { SessionId = 4, NetId = 5u, PlayerId = idDave, PlayerName = "Dave", RealX = -44500f, RealY = 0f, RealZ = -39000f };
         var wDave = new PlayerWorldSnapshot { PlayerId = idDave, Name = "Dave", IsOnline = true, NetId = 5u, CrewId = crewB };
         ctx.OnlinePeers.Add(pDave);
         ctx.WorldView.Players.Add(wDave);
         ctx.ClearPackets();
-        wCara.CrewId = crewB;
         host.NotifyPeerJoined(pDave);
-
-        List<SentPacket> caraScrubPkts = ctx.TakePacketsFor(pCara.NetId);
-        Assert(caraScrubPkts.Count == 1 && caraScrubPkts[0].MessageId == HeraldProtocol.MsgChatHistory,
-            "Expected history scrub pushed to Cara even when OnPeerJoined runs before next TickAll");
-        ChatHistoryMsg scrubbed = HeraldProtocol.DecodeChatHistory(caraScrubPkts[0].Payload);
-        for (int i = 0; i < scrubbed.Entries.Length; i++)
-            Assert(scrubbed.Entries[i].Channel != (byte)ChatChannel.Crew,
-                "Cara must see neither old crewA history nor pre-join crewB history");
+        Assert(ctx.SentCountFor(pDave.NetId, HeraldProtocol.MsgChatHistory) == 1, "Expected initial history for Dave");
 
         // Post-join crewB message IS delivered and visible to Cara
         ctx.ClearPackets();
@@ -178,13 +189,16 @@ internal static class Program
         Assert(ctx.SentCountFor(pDave.NetId, HeraldProtocol.MsgChatHistory) == 1,
             "MsgHistoryRequest cooldown should throttle back-to-back requests inside 1s");
 
-        // Switch config to strict_items + rateLimit=2 and run 'chat reload'
+        // Switch config to strict_items + prefab allowlists + rateLimit=10 and run 'chat reload'
         var strictCfg = new HeraldServerConfig
         {
             ChatEnabled = true,
             ChatPolicy = HeraldServerConfig.ChatPolicyStrictItems,
-            ChatRateLimitPer10s = 2,
+            ChatRateLimitPer10s = 10,
             ChatHistorySize = 60,
+            StrictVerifyServerItems = true,
+            InkPrefabIndices = new[] { 301 },
+            TotemPrefabIndices = new[] { 401 },
         };
         strictCfg.Save(Path.Combine(dataDir, HeraldServerConfig.ConfigFileName));
         ctx.ClearPackets();
@@ -192,7 +206,35 @@ internal static class Program
         Assert(host.TryHandleAdminCommand(reloadCmd) && reloadCmd.Reply.Contains("strict_items"), "chat reload failed");
         Assert(ctx.SentCountFor(pAlice.NetId, HeraldProtocol.MsgChatHistory) == 1, "Reload must broadcast updated history flags");
 
-        // Strict mode rejects Alice without ink and sends Notice ONLY to Alice
+        // Seed authoritative world items: Ink #1001 in Alice's belt, Tombstoned Ink #1002, Far Ink #1003,
+        // Exhausted Totem #2001 (Health=-1), Healthy Totem #2002 near Alice
+        ctx.WorldView.Items[1001u] = new ItemWorldSnapshot
+        {
+            ItemId = 1001u, PrefabIndex = 301, Placement = ItemPlacementKind.PlayerBelt,
+            HolderPlayerId = idAlice, Health = 1f, HasRealPos = true, RealX = pAlice.RealX, RealY = 0f, RealZ = pAlice.RealZ,
+        };
+        ctx.WorldView.Items[1002u] = new ItemWorldSnapshot
+        {
+            ItemId = 1002u, PrefabIndex = 301, Placement = ItemPlacementKind.Tombstone,
+            HolderPlayerId = idAlice, Health = 1f,
+        };
+        ctx.WorldView.Items[1003u] = new ItemWorldSnapshot
+        {
+            ItemId = 1003u, PrefabIndex = 301, Placement = ItemPlacementKind.WorldShore,
+            HasRealPos = true, RealX = pAlice.RealX + 100f, RealY = 0f, RealZ = pAlice.RealZ, Health = 1f,
+        };
+        ctx.WorldView.Items[2001u] = new ItemWorldSnapshot
+        {
+            ItemId = 2001u, PrefabIndex = 401, Placement = ItemPlacementKind.WorldShore,
+            HasRealPos = true, RealX = pAlice.RealX + 2f, RealY = 0f, RealZ = pAlice.RealZ, Health = -1f,
+        };
+        ctx.WorldView.Items[2002u] = new ItemWorldSnapshot
+        {
+            ItemId = 2002u, PrefabIndex = 401, Placement = ItemPlacementKind.WorldShore,
+            HasRealPos = true, RealX = pAlice.RealX + 4f, RealY = 0f, RealZ = pAlice.RealZ, Health = 0.8f,
+        };
+
+        // Strict mode rejects Alice without ink, with tombstoned ink, or with far-away ink
         ctx.ClearPackets();
         host.DispatchModPacket(modId, pAlice, HeraldProtocol.MsgChatSend, HeraldProtocol.EncodeChatSend(new ChatSendMsg
         {
@@ -205,6 +247,170 @@ internal static class Program
         Assert(noticePkts.Count == 1 && HeraldProtocol.DecodeChatDeliver(noticePkts[0].Payload).IsNotice,
             "Strict reject should send notice to sender");
         Assert(ctx.SentCountFor(pBob.NetId, HeraldProtocol.MsgChatDeliver) == 0, "Notice must not broadcast to others");
+
+        ctx.ClearPackets();
+        host.DispatchModPacket(modId, pAlice, HeraldProtocol.MsgChatSend, HeraldProtocol.EncodeChatSend(new ChatSendMsg
+        {
+            Channel = (byte)ChatChannel.Global,
+            MediumKind = (byte)ChatMediumKind.ScrollWithInk,
+            ClientNonce = 5u,
+            Text = "Spoofed tombstoned ink",
+            InkItemId = 1002u,
+        }), reliable: true);
+        Assert(HeraldProtocol.DecodeChatDeliver(ctx.TakePacketsFor(pAlice.NetId)[0].Payload).IsNotice,
+            "Strict verify must reject tombstoned InkItemId");
+
+        ctx.ClearPackets();
+        host.DispatchModPacket(modId, pAlice, HeraldProtocol.MsgChatSend, HeraldProtocol.EncodeChatSend(new ChatSendMsg
+        {
+            Channel = (byte)ChatChannel.Global,
+            MediumKind = (byte)ChatMediumKind.ScrollWithInk,
+            ClientNonce = 6u,
+            Text = "Spoofed distant ink",
+            InkItemId = 1003u,
+        }), reliable: true);
+        Assert(HeraldProtocol.DecodeChatDeliver(ctx.TakePacketsFor(pAlice.NetId)[0].Payload).IsNotice,
+            "Strict verify must reject distant InkItemId (>12m)");
+
+        // Valid ink + exhausted totem (#2001 Health=-1) -> downgraded Global -> Region (Bob in Emerald does NOT receive!)
+        ctx.ClearPackets();
+        host.DispatchModPacket(modId, pAlice, HeraldProtocol.MsgChatSend, HeraldProtocol.EncodeChatSend(new ChatSendMsg
+        {
+            Channel = (byte)ChatChannel.Global,
+            MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
+            ClientNonce = 7u,
+            Text = "Exhausted totem check",
+            InkItemId = 1001u,
+            TotemItemId = 2001u,
+        }), reliable: true);
+        Assert(ctx.SentCountFor(pAlice.NetId, HeraldProtocol.MsgChatDeliver) == 1 &&
+               ctx.SentCountFor(pBob.NetId, HeraldProtocol.MsgChatDeliver) == 0,
+            "Exhausted totem (Health=-1) must downgrade Global -> Region");
+
+        // Spoofed duplicate ItemId (TotemItemId == InkItemId) -> downgraded Global -> Region
+        ctx.ClearPackets();
+        host.DispatchModPacket(modId, pAlice, HeraldProtocol.MsgChatSend, HeraldProtocol.EncodeChatSend(new ChatSendMsg
+        {
+            Channel = (byte)ChatChannel.Global,
+            MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
+            ClientNonce = 8u,
+            Text = "Duplicate item id check",
+            InkItemId = 1001u,
+            TotemItemId = 1001u,
+        }), reliable: true);
+        Assert(ctx.SentCountFor(pAlice.NetId, HeraldProtocol.MsgChatDeliver) == 1 &&
+               ctx.SentCountFor(pBob.NetId, HeraldProtocol.MsgChatDeliver) == 0,
+            "TotemItemId==InkItemId must downgrade Global -> Region");
+
+        // Valid belt ink (#1001) + valid nearby healthy totem (#2002) -> delivered Global to Bob in Emerald!
+        ctx.ClearPackets();
+        host.DispatchModPacket(modId, pAlice, HeraldProtocol.MsgChatSend, HeraldProtocol.EncodeChatSend(new ChatSendMsg
+        {
+            Channel = (byte)ChatChannel.Global,
+            MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
+            ClientNonce = 9u,
+            Text = "Authoritative global dispatch!",
+            InkItemId = 1001u,
+            TotemItemId = 2002u,
+        }), reliable: true);
+        Assert(ctx.SentCountFor(pAlice.NetId, HeraldProtocol.MsgChatDeliver) == 1 &&
+               ctx.SentCountFor(pBob.NetId, HeraldProtocol.MsgChatDeliver) == 1,
+            "Verified belt Ink + nearby healthy Totem must deliver Global to Bob");
+
+        // NaN totem health must fail closed (Global -> Region)
+        ctx.WorldView.Items[2003u] = new ItemWorldSnapshot
+        {
+            ItemId = 2003u, PrefabIndex = 401, Placement = ItemPlacementKind.WorldShore,
+            HasRealPos = true, RealX = pAlice.RealX + 1f, RealY = 0f, RealZ = pAlice.RealZ, Health = float.NaN,
+        };
+        ctx.ClearPackets();
+        host.DispatchModPacket(modId, pAlice, HeraldProtocol.MsgChatSend, HeraldProtocol.EncodeChatSend(new ChatSendMsg
+        {
+            Channel = (byte)ChatChannel.Global,
+            MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
+            ClientNonce = 12u,
+            Text = "NaN totem test",
+            InkItemId = 1001u,
+            TotemItemId = 2003u,
+        }), reliable: true);
+        Assert(ctx.SentCountFor(pAlice.NetId, HeraldProtocol.MsgChatDeliver) == 1 &&
+               ctx.SentCountFor(pBob.NetId, HeraldProtocol.MsgChatDeliver) == 0,
+            "NaN totem Health must downgrade Global -> Region");
+
+        // Crewmate's held InkSet on same boat must be rejected for Alice
+        pAlice.AboardBoatIndex = 1;
+        ctx.WorldView.Items[1004u] = new ItemWorldSnapshot
+        {
+            ItemId = 1004u, PrefabIndex = 301, Placement = ItemPlacementKind.PlayerHand,
+            HolderPlayerId = idCara, BoatIndex = 1, Health = 1f, HasRealPos = true, RealX = pAlice.RealX, RealY = 0f, RealZ = pAlice.RealZ,
+        };
+        ctx.ClearPackets();
+        host.DispatchModPacket(modId, pAlice, HeraldProtocol.MsgChatSend, HeraldProtocol.EncodeChatSend(new ChatSendMsg
+        {
+            Channel = (byte)ChatChannel.Global,
+            MediumKind = (byte)ChatMediumKind.ScrollWithInk,
+            ClientNonce = 13u,
+            Text = "Crewmate ink spoof",
+            InkItemId = 1004u,
+        }), reliable: true);
+        Assert(HeraldProtocol.DecodeChatDeliver(ctx.TakePacketsFor(pAlice.NetId)[0].Payload).IsNotice,
+            "Another player's held InkSet must not satisfy Alice's strict_items check");
+
+        // Corrupt JSON on 'chat reload' must keep active strict_items config (never silently downgrade to relaxed!)
+        string cfgPath = Path.Combine(dataDir, HeraldServerConfig.ConfigFileName);
+        string validStrictJson = File.ReadAllText(cfgPath);
+        File.WriteAllText(cfgPath, "{broken_json!!!");
+        var badReload = new AdminCommandContext { Command = "chat", Arguments = "reload", CommandLine = "chat reload" };
+        Assert(host.TryHandleAdminCommand(badReload) && badReload.Reply.Contains("Failed"),
+            "Corrupt config reload must report failure");
+        var statusAfterBadReload = new AdminCommandContext { Command = "chat", Arguments = "status", CommandLine = "chat status" };
+        Assert(host.TryHandleAdminCommand(statusAfterBadReload) && statusAfterBadReload.Reply.Contains("policy=strict_items"),
+            "Failed reload must preserve strict_items policy");
+
+        // Empty allowlist + single item nearby: TotemItemId=0 must NOT double-count InkItemId=1001 as a Totem!
+        var emptyAllowCfg = new HeraldServerConfig
+        {
+            ChatEnabled = true,
+            ChatPolicy = HeraldServerConfig.ChatPolicyStrictItems,
+            ChatRateLimitPer10s = 20,
+            ChatHistorySize = 60,
+            StrictVerifyServerItems = true,
+        };
+        emptyAllowCfg.Save(cfgPath);
+        Assert(host.TryHandleAdminCommand(new AdminCommandContext { Command = "chat", Arguments = "reload" }), "empty allow reload failed");
+        ctx.WorldView.Items.Clear();
+        ctx.WorldView.Items[1001u] = new ItemWorldSnapshot
+        {
+            ItemId = 1001u, PrefabIndex = 301, Placement = ItemPlacementKind.PlayerBelt,
+            HolderPlayerId = idAlice, Health = 1f, HasRealPos = true, RealX = pAlice.RealX, RealY = 0f, RealZ = pAlice.RealZ,
+        };
+        ctx.ClearPackets();
+        host.DispatchModPacket(modId, pAlice, HeraldProtocol.MsgChatSend, HeraldProtocol.EncodeChatSend(new ChatSendMsg
+        {
+            Channel = (byte)ChatChannel.Global,
+            MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
+            ClientNonce = 14u,
+            Text = "Single item reuse spoof",
+            InkItemId = 1001u,
+            TotemItemId = 0u,
+        }), reliable: true);
+        Assert(ctx.SentCountFor(pAlice.NetId, HeraldProtocol.MsgChatDeliver) == 1 &&
+               ctx.SentCountFor(pBob.NetId, HeraldProtocol.MsgChatDeliver) == 0,
+            "With only 1 item nearby, TotemItemId=0 must NOT reuse InkItemId=1001 as Totem");
+
+        // Restore valid strict config for remainder of test
+        File.WriteAllText(cfgPath, validStrictJson);
+        Assert(host.TryHandleAdminCommand(new AdminCommandContext { Command = "chat", Arguments = "reload" }), "restore reload failed");
+
+        // Single-crew mode flag disables AllowCrewChannel in auto mode immediately
+        ctx.WorldView.SingleCrewMode = true;
+        ctx.ClearPackets();
+        host.TickAll(200L, 1.5);
+        List<SentPacket> scPkts = ctx.TakePacketsFor(pAlice.NetId);
+        Assert(scPkts.Count == 1 &&
+               (HeraldProtocol.DecodeChatHistory(scPkts[0].Payload).PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) == 0,
+            "IsSingleCrewMode=true must disable AllowCrewChannel in crewMode=auto");
+        ctx.WorldView.SingleCrewMode = false;
 
         // Admin 'say', 'chat status', 'herald history'
         ctx.ClearPackets();
@@ -247,6 +453,8 @@ internal static class Program
     {
         private readonly string _dataDir;
         public readonly List<PlayerWorldSnapshot> Players = new();
+        public readonly Dictionary<uint, ItemWorldSnapshot> Items = new();
+        public bool SingleCrewMode;
 
         public MockWorldView(string dataDir) => _dataDir = dataDir;
 
@@ -254,6 +462,7 @@ internal static class Program
         public bool IsPaused => false;
         public int StartRegion => 0;
         public ulong EconomyRevision => 1UL;
+        public bool IsSingleCrewMode => SingleCrewMode;
         public IReadOnlyList<VesselWorldSnapshot> GetVessels() => Array.Empty<VesselWorldSnapshot>();
         public IReadOnlyList<PlayerWorldSnapshot> GetPlayers(bool includeOffline = true)
         {
@@ -267,6 +476,51 @@ internal static class Program
         }
         public IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles() => Array.Empty<BubbleWorldSnapshot>();
         public EconomyWorldSnapshot GetEconomySnapshot() => new();
+
+        public IReadOnlyList<ItemWorldSnapshot> GetItems(bool includeTombstones = false)
+        {
+            var list = new List<ItemWorldSnapshot>(Items.Count);
+            foreach (ItemWorldSnapshot item in Items.Values)
+            {
+                if (!includeTombstones && item.Placement == ItemPlacementKind.Tombstone) continue;
+                list.Add(item);
+            }
+            return list;
+        }
+
+        public bool TryGetItem(uint itemId, out ItemWorldSnapshot item)
+        {
+            if (Items.TryGetValue(itemId, out ItemWorldSnapshot? found) && found != null)
+            {
+                item = found;
+                return true;
+            }
+            item = new ItemWorldSnapshot();
+            return false;
+        }
+
+        public IReadOnlyList<ItemWorldSnapshot> GetNearbyItems(Guid playerId, float radiusMeters = 15f)
+        {
+            var list = new List<ItemWorldSnapshot>();
+            double rSq = (double)radiusMeters * radiusMeters;
+            PlayerWorldSnapshot? p = null;
+            for (int i = 0; i < Players.Count; i++)
+                if (Players[i].PlayerId == playerId) { p = Players[i]; break; }
+            foreach (ItemWorldSnapshot item in Items.Values)
+            {
+                if (item.Placement == ItemPlacementKind.Tombstone) continue;
+                if (item.HolderPlayerId == playerId) { list.Add(item); continue; }
+                if (p != null && item.HasRealPos)
+                {
+                    double dx = (double)item.RealX - p.X;
+                    double dy = (double)item.RealY - p.Y;
+                    double dz = (double)item.RealZ - p.Z;
+                    if (dx * dx + dy * dy + dz * dz <= rSq)
+                        list.Add(item);
+                }
+            }
+            return list;
+        }
     }
 
     private sealed class MockStateAccessor : IServerModStateAccessor

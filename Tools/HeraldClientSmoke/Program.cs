@@ -88,7 +88,7 @@ namespace HeraldClientSmoke
                 Assert(created.ChatEnabled && created.NormalizedChatPolicy == HeraldServerConfig.ChatPolicyRelaxed, "Default config mismatch");
                 Assert(created.NormalizedCrewMode == HeraldServerConfig.CrewModeAuto, "Default CrewMode should be auto");
 
-                string customJson = "{\"chatEnabled\":false,\"chatPolicy\":\"STRICT_ITEMS\",\"chatShowSenderRegion\":false,\"chatHistorySize\":999,\"chatMaxLength\":12,\"chatRateLimitPer10s\":0,\"crewMode\":\"MULTI_CREW\",\"note\":\"\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442\"}";
+                string customJson = "{\"chatEnabled\":false,\"chatPolicy\":\"STRICT_ITEMS\",\"chatShowSenderRegion\":false,\"chatHistorySize\":999,\"chatMaxLength\":12,\"chatRateLimitPer10s\":0,\"crewMode\":\"MULTI_CREW\",\"strictVerifyServerItems\":false,\"inkPrefabIndices\":[12,12,-1,15],\"totemPrefabIndices\":[88],\"note\":\"\\u041f\\u0440\\u0438\\u0432\\u0435\\u0442\"}";
                 AtomicFile.WriteAllBytes(cfgPath, Encoding.UTF8.GetBytes(customJson), preserveBackup: false);
                 HeraldServerConfig loaded = HeraldServerConfig.LoadOrCreate(cfgPath);
                 Assert(!loaded.ChatEnabled, "Expected chatEnabled=false");
@@ -98,6 +98,9 @@ namespace HeraldClientSmoke
                 Assert(loaded.ChatMaxLength == 40, "Expected clamped ChatMaxLength=40");
                 Assert(loaded.ChatRateLimitPer10s == 1, "Expected clamped ChatRateLimitPer10s=1");
                 Assert(loaded.NormalizedCrewMode == HeraldServerConfig.CrewModeMultiCrew, "Expected multi_crew");
+                Assert(!loaded.StrictVerifyServerItems, "Expected strictVerifyServerItems=false");
+                Assert(loaded.InkPrefabIndices.Length == 2 && loaded.InkPrefabIndices[0] == 12 && loaded.InkPrefabIndices[1] == 15, "Expected deduped non-negative InkPrefabIndices");
+                Assert(loaded.TotemPrefabIndices.Length == 1 && loaded.TotemPrefabIndices[0] == 88, "Expected TotemPrefabIndices=[88]");
 
                 Dictionary<string, object> parsed = MiniJson.ParseObject(customJson);
                 Assert(MiniJson.GetString(parsed, "note", "") == "Привет", "Unicode \\uXXXX decode mismatch");
@@ -128,13 +131,32 @@ namespace HeraldClientSmoke
                 MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
                 ClientNonce = 42u,
                 Text = "Ветер крепчает у Аль-Анха \uD83C\uDF0A",
+                InkItemId = 101u,
+                TotemItemId = 202u,
             });
             ChatSendMsg decSend = HeraldProtocol.DecodeChatSend(sendBytes);
             Assert(decSend.Channel == (byte)ChatChannel.Region &&
                    decSend.MediumKind == (byte)ChatMediumKind.ScrollWithInkAndTotem &&
                    decSend.ClientNonce == 42u &&
+                   decSend.InkItemId == 101u &&
+                   decSend.TotemItemId == 202u &&
                    decSend.Text.Contains("Аль-Анха"),
-                "ChatSend roundtrip mismatch");
+                "ChatSend with ItemIds roundtrip mismatch");
+
+            byte[] legacySendBytes = HeraldProtocol.EncodeChatSend(new ChatSendMsg
+            {
+                Channel = (byte)ChatChannel.Global,
+                MediumKind = (byte)ChatMediumKind.Scroll,
+                ClientNonce = 7u,
+                Text = "Legacy format",
+            });
+            ChatSendMsg decLegacy = HeraldProtocol.DecodeChatSend(legacySendBytes);
+            Assert(decLegacy.InkItemId == 0u && decLegacy.TotemItemId == 0u && decLegacy.Text == "Legacy format",
+                "Legacy ChatSend (0 item IDs) roundtrip mismatch");
+
+            byte[] malformedTrailing = new byte[legacySendBytes.Length + 3];
+            Buffer.BlockCopy(legacySendBytes, 0, malformedTrailing, 0, legacySendBytes.Length);
+            AssertThrows(() => HeraldProtocol.DecodeChatSend(malformedTrailing), "Unexpected 3 trailing bytes in ChatSend");
 
             var sampleEntry = new ChatEntryDto
             {
@@ -534,34 +556,68 @@ namespace HeraldClientSmoke
             Directory.CreateDirectory(tempDir);
             try
             {
-                string stubDll = Path.Combine(tempDir, "SailwindCoop.dll");
-                CompileModApiStubAssembly(stubDll);
+                string stubV1Dll = Path.Combine(tempDir, "SailwindCoop_v1.dll");
+                CompileModApiStubAssembly(stubV1Dll, includeV2: false);
+                RunInBoundDomain("HeraldBoundDomainV1", stubV1Dll, repoRoot, expectV2: false);
 
-                string domainBase = Path.GetDirectoryName(typeof(Program).Assembly.Location);
-                var setup = new AppDomainSetup { ApplicationBase = domainBase };
-                AppDomain dom = AppDomain.CreateDomain("HeraldBoundDomain", null, setup);
-                try
-                {
-                    var runner = (BoundDomainRunner)dom.CreateInstanceAndUnwrap(
-                        typeof(BoundDomainRunner).Assembly.FullName,
-                        typeof(BoundDomainRunner).FullName);
-                    runner.Execute(stubDll, repoRoot);
-                }
-                finally
-                {
-                    AppDomain.Unload(dom);
-                }
+                string stubV2Dll = Path.Combine(tempDir, "SailwindCoop_v2.dll");
+                CompileModApiStubAssembly(stubV2Dll, includeV2: true);
+                RunInBoundDomain("HeraldBoundDomainV2", stubV2Dll, repoRoot, expectV2: true);
             }
             finally
             {
                 try { Directory.Delete(tempDir, recursive: true); } catch { }
             }
-            Console.WriteLine("  [PASS] Bound AppDomain CoopModBridge registration & packet routing");
+            Console.WriteLine("  [PASS] Bound AppDomain CoopModBridge v1 fallback & v2 official APIs");
         }
 
-        private static void CompileModApiStubAssembly(string outPath)
+        private static void RunInBoundDomain(string domainName, string stubDll, string repoRoot, bool expectV2)
         {
-            const string src = @"
+            string domainBase = Path.GetDirectoryName(typeof(Program).Assembly.Location);
+            var setup = new AppDomainSetup { ApplicationBase = domainBase };
+            AppDomain dom = AppDomain.CreateDomain(domainName, null, setup);
+            try
+            {
+                var runner = (BoundDomainRunner)dom.CreateInstanceAndUnwrap(
+                    typeof(BoundDomainRunner).Assembly.FullName,
+                    typeof(BoundDomainRunner).FullName);
+                runner.Execute(stubDll, repoRoot, expectV2);
+            }
+            finally
+            {
+                AppDomain.Unload(dom);
+            }
+        }
+
+        private static void CompileModApiStubAssembly(string outPath, bool includeV2)
+        {
+            string v2Members = includeV2 ? @"
+        public static byte LastInputCapture;
+        public static uint ExternalUiBlocks;
+        public static string LastToast = """";
+
+        public static bool IsPeerCompatible(string g, uint peerNetId) { return peerNetId == 1u || peerNetId == 7u; }
+        public static uint GetLocalNetId(string g) { return 5u; }
+        public static bool IsWorldAuthority(string g) { return false; }
+        public static bool TryGetPlayerRealPos(string g, uint netId, out Vector3 realPos, out bool isAvatarPlaced)
+        {
+            if (netId == 7u) { realPos = new Vector3(123f, 4f, 567f); isAvatarPlaced = true; return true; }
+            realPos = Vector3.zero; isAvatarPlaced = false; return false;
+        }
+        public static bool TryGetPlayerName(string g, uint netId, out string playerName)
+        {
+            if (netId == 7u) { playerName = ""StubCaptain""; return true; }
+            playerName = """"; return false;
+        }
+        public static uint[] GetSessionPeerNetIds(string g) { return new uint[] { 1u, 7u }; }
+        public static void SetInputCapture(string g, byte flags) { LastInputCapture = flags; }
+        public static uint GetExternalUiBlocks(string g) { return ExternalUiBlocks; }
+        public static void ShowToast(string g, string text, float lifetimeSeconds) { LastToast = text ?? """"; }
+        public static Camera PickRenderCamera(string g) { return null; }
+        public static Transform GetLocalBoat(string g) { return null; }
+" : "";
+
+            string src = @"
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -579,7 +635,7 @@ namespace SailwindCoop.ModApi
             new Dictionary<string, Action<uint, ushort, bool, byte[]>>();
         public static readonly List<string> SentLog = new List<string>();
 
-        public static int GetApiVersion() { return 1; }
+        public static int GetApiVersion() { return " + (includeV2 ? "2" : "1") + @"; }
         public static bool IsInSession() { return InSession; }
         public static byte GetTopology() { return ActiveTopology; }
 
@@ -635,7 +691,7 @@ namespace SailwindCoop.ModApi
         public static uint SendMediaStream(string g, uint target, byte kind, byte[] data) { return 0u; }
         public static bool RegisterStreamHandler(string g, byte kind, Action<uint, uint, byte, byte[]> h) { return true; }
         public static void RunGuarded(string g, Action body) { if (body != null) body(); }
-
+" + v2Members + @"
         public static void SimulateSessionStart(byte topo, uint netId, Guid pid, bool leader, bool auth)
         {
             InSession = true;
@@ -675,7 +731,7 @@ namespace SailwindCoop.ModApi
 
         public sealed class BoundDomainRunner : MarshalByRefObject
         {
-            public void Execute(string stubDllPath, string repoRoot)
+            public void Execute(string stubDllPath, string repoRoot, bool expectV2)
             {
                 _ = repoRoot;
                 Assembly stubAsm = Assembly.LoadFrom(stubDllPath);
@@ -683,6 +739,8 @@ namespace SailwindCoop.ModApi
 
                 if (!CoopModBridge.IsCoopLoaded)
                     throw new Exception("Bound domain did not detect CoopModBridge stub");
+                if (CoopModBridge.HasBridgeV2 != expectV2)
+                    throw new Exception("HasBridgeV2 mismatch: expected " + expectV2 + ", got " + CoopModBridge.HasBridgeV2);
 
                 var bridge = new CoopModBridge(
                     HeraldProtocol.ModGuid,
@@ -749,6 +807,38 @@ namespace SailwindCoop.ModApi
                 });
                 if (delivered == null || delivered.Entry.Text != "Bound packet OK")
                     throw new Exception("Inbound MsgChatDeliver did not decode cleanly in bound domain");
+
+                if (expectV2)
+                {
+                    if (!bridge.IsPeerCompatible(1u) || !bridge.IsPeerCompatible(7u) || bridge.IsPeerCompatible(99u))
+                        throw new Exception("Bridge v2 IsPeerCompatible mismatch");
+                    if (bridge.GetLocalNetId() != 5u)
+                        throw new Exception("Bridge v2 GetLocalNetId mismatch");
+                    if (bridge.IsWorldAuthority())
+                        throw new Exception("Bridge v2 IsWorldAuthority mismatch");
+                    if (!bridge.TryGetPlayerRealPos(7u, out UnityEngine.Vector3 rp, out bool placed) || !placed || Math.Abs(rp.x - 123f) > 0.01f)
+                        throw new Exception("Bridge v2 TryGetPlayerRealPos mismatch");
+                    if (!bridge.TryGetPlayerName(7u, out string pName) || pName != "StubCaptain")
+                        throw new Exception("Bridge v2 TryGetPlayerName mismatch");
+                    uint[] peers = bridge.GetSessionPeerNetIds();
+                    if (peers == null || peers.Length != 2 || peers[1] != 7u)
+                        throw new Exception("Bridge v2 GetSessionPeerNetIds mismatch");
+
+                    bridge.SetInputCapture((byte)(CoopModBridge.CaptureTypingText | CoopModBridge.CaptureSuppressGameplayInput));
+                    byte cap = (byte)entry.GetField("LastInputCapture").GetValue(null);
+                    if (cap != (byte)(CoopModBridge.CaptureTypingText | CoopModBridge.CaptureSuppressGameplayInput))
+                        throw new Exception("Bridge v2 SetInputCapture did not propagate");
+
+                    entry.GetField("ExternalUiBlocks").SetValue(null, CoopModBridge.UiBlockModalOverlay | CoopModBridge.UiBlockWorldMenuOpen);
+                    uint ext = bridge.GetExternalUiBlocks();
+                    if ((ext & CoopModBridge.UiBlockModalOverlay) == 0u || (ext & CoopModBridge.UiBlockWorldMenuOpen) == 0u)
+                        throw new Exception("Bridge v2 GetExternalUiBlocks mismatch");
+
+                    bridge.ShowToast("Ahoy Toast", 3f);
+                    string toast = (string)entry.GetField("LastToast").GetValue(null);
+                    if (toast != "Ahoy Toast")
+                        throw new Exception("Bridge v2 ShowToast did not propagate");
+                }
             }
         }
 

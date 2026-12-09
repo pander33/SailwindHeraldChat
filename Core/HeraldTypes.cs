@@ -104,6 +104,8 @@ namespace SailwindHeraldChat.Core
         public byte MediumKind;
         public uint ClientNonce;
         public string Text;
+        public uint InkItemId;
+        public uint TotemItemId;
     }
 
     public sealed class ChatDeliverMsg

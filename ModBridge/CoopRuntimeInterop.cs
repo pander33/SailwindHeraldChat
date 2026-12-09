@@ -66,11 +66,40 @@ namespace SailwindHeraldChat.ModBridge
 
         private static string _cachedHandleGuid;
         private static object _cachedHandle;
+        private static CoopModBridge _boundBridge;
+        private static byte _lastPublishedCaptureFlags = byte.MaxValue;
+
+        public static bool UsingOfficialBridgeV2 => CoopModBridge.HasBridgeV2 && _boundBridge != null;
+
+        public static void BindBridge(CoopModBridge bridge)
+        {
+            _boundBridge = bridge;
+            _lastPublishedCaptureFlags = byte.MaxValue;
+        }
+
+        public static void UpdateInputCapture(bool composing, bool consumedEscapeThisFrame)
+        {
+            if (!CoopModBridge.HasBridgeV2 || _boundBridge == null)
+                return;
+
+            byte flags = CoopModBridge.CaptureNone;
+            if (composing)
+                flags |= (byte)(CoopModBridge.CaptureTypingText | CoopModBridge.CaptureSuppressGameplayInput);
+            if (consumedEscapeThisFrame)
+                flags |= CoopModBridge.CaptureConsumedEscape;
+
+            if (!consumedEscapeThisFrame && flags == _lastPublishedCaptureFlags)
+                return;
+
+            _lastPublishedCaptureFlags = (byte)(flags & ~CoopModBridge.CaptureConsumedEscape);
+            _boundBridge.SetInputCapture(flags);
+        }
 
         public static bool IsCoopAssemblyLoaded
         {
             get
             {
+                if (CoopModBridge.IsCoopLoaded) return true;
                 EnsureResolved();
                 return _coopAsm != null;
             }
@@ -80,10 +109,24 @@ namespace SailwindHeraldChat.ModBridge
         {
             _cachedHandle = null;
             _cachedHandleGuid = null;
+            if (UsingOfficialBridgeV2)
+            {
+                _boundBridge.SetInputCapture(CoopModBridge.CaptureNone);
+                _lastPublishedCaptureFlags = CoopModBridge.CaptureNone;
+            }
+            else
+            {
+                _lastPublishedCaptureFlags = byte.MaxValue;
+            }
         }
 
         public static void InstallOptionalPatches(Harmony harmony, ManualLogSource log)
         {
+            if (UsingOfficialBridgeV2)
+            {
+                log?.LogInfo("[HeraldChat] Using official SailwindCoop Bridge v2 input capture (0 Harmony hooks on SailwindCoop).");
+                return;
+            }
             if (harmony == null) return;
             EnsureResolved();
             if (_coopAsm == null) return;
@@ -148,6 +191,8 @@ namespace SailwindHeraldChat.ModBridge
 
         public static bool IsCoopPlayingReady()
         {
+            if (CoopModBridge.HasBridgeV2)
+                return CoopModBridge.IsInSession && GameState.playing && !GameState.currentlyLoading;
             EnsureResolved();
             object coop = GetCoopInstance();
             if (coop == null || _pPlayingCoop == null)
@@ -164,6 +209,8 @@ namespace SailwindHeraldChat.ModBridge
 
         public static bool IsWorldGameplayPaused()
         {
+            if (UsingOfficialBridgeV2)
+                return (_boundBridge.GetExternalUiBlocks() & CoopModBridge.UiBlockWorldGameplayPaused) != 0u;
             EnsureResolved();
             object coop = GetCoopInstance();
             if (coop == null || _pWorldGameplayPaused == null) return false;
@@ -173,6 +220,8 @@ namespace SailwindHeraldChat.ModBridge
 
         public static bool IsMoneyHandOffering()
         {
+            if (UsingOfficialBridgeV2)
+                return (_boundBridge.GetExternalUiBlocks() & CoopModBridge.UiBlockMoneyHandOffering) != 0u;
             EnsureResolved();
             object coop = GetCoopInstance();
             if (coop == null || _fMoneyHand == null || _fMoneyHandOffering == null) return false;
@@ -186,6 +235,19 @@ namespace SailwindHeraldChat.ModBridge
 
         public static bool IsExternalCoopUiBlockingStart()
         {
+            if (UsingOfficialBridgeV2)
+            {
+                uint blocks = _boundBridge.GetExternalUiBlocks();
+                const uint startMask =
+                    CoopModBridge.UiBlockModalOverlay |
+                    CoopModBridge.UiBlockTypingText |
+                    CoopModBridge.UiBlockKeybindCapture |
+                    CoopModBridge.UiBlockWorldGameplayPaused |
+                    CoopModBridge.UiBlockMoneyHandOffering |
+                    CoopModBridge.UiBlockOtherModSuppressingInput |
+                    CoopModBridge.UiBlockWorldMenuOpen;
+                return (blocks & startMask) != 0u;
+            }
             EnsureResolved();
             object coop = GetCoopInstance();
             if (coop == null) return false;
@@ -216,6 +278,19 @@ namespace SailwindHeraldChat.ModBridge
 
         public static bool IsExternalCoopUiBlockingContinue()
         {
+            if (UsingOfficialBridgeV2)
+            {
+                uint blocks = _boundBridge.GetExternalUiBlocks();
+                const uint continueMask =
+                    CoopModBridge.UiBlockModalOverlay |
+                    CoopModBridge.UiBlockTypingText |
+                    CoopModBridge.UiBlockKeybindCapture |
+                    CoopModBridge.UiBlockWorldGameplayPaused |
+                    CoopModBridge.UiBlockMoneyHandOffering |
+                    CoopModBridge.UiBlockOtherModSuppressingInput |
+                    CoopModBridge.UiBlockWorldMenuOpen;
+                return (blocks & continueMask) != 0u;
+            }
             EnsureResolved();
             object coop = GetCoopInstance();
             if (coop == null) return false;
@@ -251,24 +326,10 @@ namespace SailwindHeraldChat.ModBridge
             }
         }
 
-        public static bool IsExternalCoopMenuOrTypingBlockingHotkeys()
-        {
-            EnsureResolved();
-            object coop = GetCoopInstance();
-            if (coop == null) return false;
-            _suppressOwnHookDepth++;
-            try
-            {
-                if (_pMenuTypingText != null && (bool)_pMenuTypingText.GetValue(coop, null))
-                    return true;
-                return false;
-            }
-            catch { return false; }
-            finally { _suppressOwnHookDepth--; }
-        }
-
         public static bool IsWorldAuthority(string modGuid)
         {
+            if (UsingOfficialBridgeV2)
+                return _boundBridge.IsWorldAuthority();
             object handle = ResolveHandle(modGuid);
             if (handle == null || _pHandleAuthority == null || _pAuthorityIsWorldAuthority == null)
                 return false;
@@ -286,6 +347,8 @@ namespace SailwindHeraldChat.ModBridge
 
         public static uint GetLocalNetId(string modGuid)
         {
+            if (UsingOfficialBridgeV2)
+                return _boundBridge.GetLocalNetId();
             object handle = ResolveHandle(modGuid);
             if (handle == null || _pHandleAuthority == null || _pAuthorityLocalNetId == null)
                 return 0u;
@@ -305,6 +368,8 @@ namespace SailwindHeraldChat.ModBridge
         public static bool IsPeerCompatible(string modGuid, uint peerNetId)
         {
             if (peerNetId == 0u) return false;
+            if (UsingOfficialBridgeV2)
+                return _boundBridge.IsPeerCompatible(peerNetId);
             object handle = ResolveHandle(modGuid);
             if (handle == null || _mHandleIsPeerCompatible == null)
                 return false;
@@ -316,6 +381,22 @@ namespace SailwindHeraldChat.ModBridge
             {
                 return false;
             }
+        }
+
+        public static bool TryGetPeerName(string modGuid, uint netId, out string playerName)
+        {
+            if (netId == 0u)
+            {
+                playerName = "";
+                return false;
+            }
+            if (UsingOfficialBridgeV2)
+                return _boundBridge.TryGetPlayerName(netId, out playerName) && !string.IsNullOrWhiteSpace(playerName);
+
+            if (TryGetPlayerInfo(modGuid, netId, out playerName, out _, out _) && !string.IsNullOrWhiteSpace(playerName))
+                return true;
+            playerName = ResolveMemberNameFallback(netId);
+            return !string.IsNullOrWhiteSpace(playerName);
         }
 
         public static bool TryGetPlayerInfo(string modGuid, uint netId, out string playerName, out Guid playerId, out Transform avatarRoot)
@@ -353,6 +434,12 @@ namespace SailwindHeraldChat.ModBridge
 
         public static Camera PickRenderCamera()
         {
+            if (UsingOfficialBridgeV2)
+            {
+                Camera v2Cam = _boundBridge.PickRenderCamera();
+                if (v2Cam != null) return v2Cam;
+                return Camera.main;
+            }
             EnsureResolved();
             object coop = GetCoopInstance();
             if (coop != null && _pPlayers != null && _mPickRenderCamera != null)
@@ -373,6 +460,8 @@ namespace SailwindHeraldChat.ModBridge
 
         public static Transform GetLocalBoat()
         {
+            if (UsingOfficialBridgeV2)
+                return _boundBridge.GetLocalBoat();
             EnsureResolved();
             object coop = GetCoopInstance();
             if (coop == null || _pPlayers == null || _pPlayersLocalBoat == null)
@@ -394,6 +483,14 @@ namespace SailwindHeraldChat.ModBridge
             {
                 Transform bBody = bridge.GetLocalPlayerRenderBody();
                 if (bBody != null) return bBody;
+            }
+
+            if (UsingOfficialBridgeV2)
+            {
+                Camera v2Cam = _boundBridge.PickRenderCamera();
+                if (v2Cam != null) return v2Cam.transform;
+                Camera mainCam = Camera.main;
+                return mainCam != null ? mainCam.transform : null;
             }
 
             EnsureResolved();
@@ -420,6 +517,16 @@ namespace SailwindHeraldChat.ModBridge
         {
             realPos = Pos3D.Zero;
             if (netId == 0u) return false;
+
+            if (UsingOfficialBridgeV2)
+            {
+                if (_boundBridge.TryGetPlayerRealPos(netId, out Vector3 v2Pos, out _))
+                {
+                    realPos = new Pos3D(v2Pos.x, v2Pos.y, v2Pos.z);
+                    return realPos.IsFiniteXZ;
+                }
+                return false;
+            }
 
             EnsureResolved();
             object coop = GetCoopInstance();
@@ -456,6 +563,20 @@ namespace SailwindHeraldChat.ModBridge
         public static void GetRemotePeerNetIds(uint selfNetId, List<uint> dest)
         {
             dest.Clear();
+            if (UsingOfficialBridgeV2)
+            {
+                uint[] peers = _boundBridge.GetSessionPeerNetIds();
+                if (peers != null)
+                {
+                    for (int i = 0; i < peers.Length; i++)
+                    {
+                        uint nid = peers[i];
+                        if (nid != 0u && nid != selfNetId)
+                            dest.Add(nid);
+                    }
+                }
+                return;
+            }
             EnsureResolved();
             object coop = GetCoopInstance();
             if (coop == null || _pNet == null || _pNetRosterRaw == null)
@@ -518,6 +639,12 @@ namespace SailwindHeraldChat.ModBridge
                 }
             }
             catch { }
+
+            if (UsingOfficialBridgeV2)
+            {
+                _boundBridge.ShowToast(text, durationSec);
+                return;
+            }
 
             EnsureResolved();
             object coop = GetCoopInstance();

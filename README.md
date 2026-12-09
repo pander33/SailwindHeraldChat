@@ -9,7 +9,7 @@ Replace traditional floating HUD chat boxes with a real parchment surface render
 
 - **Diegetic 3D Scroll Interface:** Projects a paged parchment display directly onto vanilla `ShipItemScroll` geometry (self-calibrating across orientations and night lighting).
 - **Unread Wax Seal Badges:** Pulses a red wax seal atop owned scrolls nearby when new dispatches arrive while you aren't reading.
-- **Zero Hard Dependency on SailwindCoop:** Uses the zero-dependency `CoopModBridge` SDK and optional runtime reflection for co-op input suppression and spatial lookups.
+- **Zero Hard Dependency on SailwindCoop:** Uses the zero-dependency `CoopModBridge` v2 SDK (official input capture, UI block queries, spatial/player lookups, and toast delivery with **zero** Harmony hooks on `SailwindCoop`), while gracefully falling back to v1 soft-reflection interop on older `SailwindCoop` installs.
 - **Full Topology Coverage:**
   1. **Dedicated WorldServer + `HeraldChatServerPlugin`** — Authoritative history persistence (`chat_history.jsonl`), crew-privacy filtering, 25 km regional/archipelago scoping, server rate limits, item policy checks, and `say` / `chat` / `herald` console commands.
   2. **Legacy P2P (`Host` & `Guest`)** — The P2P host runs an in-memory authoritative `HeraldChatEngine` and filters regional messages cleanly.
@@ -55,12 +55,16 @@ Replace traditional floating HUD chat boxes with a real parchment surface render
   "chatHistorySize": 60,
   "chatMaxLength": 240,
   "chatRateLimitPer10s": 5,
-  "crewMode": "auto"
+  "crewMode": "auto",
+  "strictVerifyServerItems": true,
+  "inkPrefabIndices": [],
+  "totemPrefabIndices": []
 }
 ```
 
-- `chatPolicy`: `"relaxed"` (write anywhere, global reach) or `"strict_items"` (requires a nearby `Ink Set` to compose; without a `Totem` (`ShipItemTotem`), dispatches carry within the same archipelago or 25 km at open sea; carrying a `Totem` extends reach globally). Note: `strict_items` relies on client-reported item state because SailwindCoop ServerPlugin API v2 does not expose player inventory, whereas sender identity, rate limits, crew privacy, and 25 km regional/archipelago coordinates are strictly server-enforced.
-- `crewMode`: `"auto"` (enables Crew channel automatically whenever crews exist), `"single_crew"`, or `"multi_crew"`.
+- `chatPolicy`: `"relaxed"` (write anywhere, global reach) or `"strict_items"` (requires a nearby `Ink Set` to compose; without a `Totem` (`ShipItemTotem`), dispatches carry within the same archipelago or 25 km at open sea; carrying a `Totem` extends reach globally).
+- `strictVerifyServerItems` (default `true`): When `chatPolicy` is `"strict_items"`, the ServerPlugin (API v3) authoritatively verifies claimed `InkItemId` / `TotemItemId` against `ISailwindServerWorldView` (existence, non-tombstone, distinct items, holder ownership / proximity, and healthy `Health > -1` for totems). Configure `inkPrefabIndices` and `totemPrefabIndices` to additionally lock verification to exact Sailwind prefab indices.
+- `crewMode`: `"auto"` (uses `ISailwindServerWorldView.IsSingleCrewMode` and crew snapshots to enable Crew channel only on multi-crew servers, with real-time `ISailwindServerCrewObserver` history scrubbing on join/leave/kick), `"single_crew"`, or `"multi_crew"`.
 
 #### Dedicated Server Console / Admin Commands
 - `say <text>` — Broadcast an official **Harbormaster** announcement (`ChatChannel.System`) to all connected players.

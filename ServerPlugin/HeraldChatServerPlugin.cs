@@ -13,18 +13,22 @@ using SailwindHeraldChat.Core;
 namespace SailwindHeraldChat.ServerPlugin;
 
 /// <summary>
-/// Authoritative Dedicated Server plugin for SailwindHeraldChat (ServerPlugin API v2).
+/// Authoritative Dedicated Server plugin for SailwindHeraldChat (ServerPlugin API v3).
 /// Hosts <see cref="HeraldChatEngine"/> inside the WorldServer process, persists config/history/status
-/// under the plugin data directory, scrubs crew history immediately on crew membership changes,
-/// limits history-request bandwidth, and exposes <c>say</c>, <c>chat</c>, and <c>herald</c> admin commands.
+/// under the plugin data directory, subscribes to real-time <see cref="ISailwindServerCrewObserver"/>
+/// crew changes to scrub crew history immediately, verifies <c>strict_items</c> claims against the
+/// authoritative world item database, limits history-request bandwidth, and exposes <c>say</c>,
+/// <c>chat</c>, and <c>herald</c> admin commands.
 /// </summary>
-public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEndpoint
+public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEndpoint, ISailwindServerCrewObserver
 {
     public const string StatusFileName = "herald_chat.status.json";
 
     private const double CrewPollIntervalSeconds = 1.0;
     private const double StatusFlushIntervalSeconds = 2.0;
     private const long HistoryRequestCooldownMs = 1000L;
+    private const float ServerInkVerifyRadiusMeters = 12.0f;
+    private const float ServerTotemVerifyRadiusMeters = 16.0f;
 
     private readonly object _pluginLock = new();
     private readonly Dictionary<Guid, Guid> _knownCrewByPlayerId = new();
@@ -48,7 +52,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
 
     internal Func<long> UtcNowMsProvider = () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-    public int TargetServerPluginApiVersion => 2;
+    public int TargetServerPluginApiVersion => 3;
     public string PluginGuid => HeraldProtocol.ModGuid;
     public string DisplayName => "Sailwind Herald Chat Server Plugin";
     public string Version => "1.0.0";
@@ -82,7 +86,9 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             WriteStatusSnapshotLocked();
             ctx.LogInfo("[HeraldChat] Initialized dataDir=" + _dataDir +
                         " policy=" + _config.NormalizedChatPolicy +
+                        " strictVerify=" + _config.StrictVerifyServerItems +
                         " entries=" + _engine.EntryCount);
+            LogStrictAllowlistWarningIfNeededLocked();
         }
     }
 
@@ -151,6 +157,40 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         {
             if (_ctx == null || _engine == null) return;
             _statusDirty = true;
+        }
+    }
+
+    public void OnPlayerCrewChanged(PlayerCrewChangedContext change)
+    {
+        if (change == null || change.PlayerId == Guid.Empty) return;
+        lock (_pluginLock)
+        {
+            if (_ctx == null || _engine == null) return;
+
+            bool hadKnown = _knownCrewByPlayerId.TryGetValue(change.PlayerId, out Guid prevCrew);
+            if (hadKnown && prevCrew == change.NewCrewId)
+                return;
+
+            _knownCrewByPlayerId[change.PlayerId] = change.NewCrewId;
+            _crewJoinFloorByPlayerId[change.PlayerId] = change.NewCrewId != Guid.Empty ? _engine.LatestMessageId : 0UL;
+            _statusDirty = true;
+
+            bool policyChanged = RefreshDynamicCrewPolicyLocked();
+            if (policyChanged)
+            {
+                BroadcastHistoryToAllOnlinePeersLocked();
+                return;
+            }
+
+            IReadOnlyList<PeerSessionSnapshot> peers = _ctx.GetOnlinePeers();
+            for (int i = 0; i < peers.Count; i++)
+            {
+                if (peers[i].PlayerId == change.PlayerId)
+                {
+                    SendHistoryToPeerLocked(peers[i], reqOverride: null);
+                    break;
+                }
+            }
         }
     }
 
@@ -235,6 +275,9 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
                 ChatPolicyFlags flags = _engine.GetPolicyFlags();
                 cmd.Reply = "Chat: enabled=" + cfg.ChatEnabled +
                             " policy=" + cfg.NormalizedChatPolicy +
+                            " strictVerify=" + cfg.StrictVerifyServerItems +
+                            " inkPrefabs=" + cfg.InkPrefabIndices.Length +
+                            " totemPrefabs=" + cfg.TotemPrefabIndices.Length +
                             " showRegion=" + cfg.ChatShowSenderRegion +
                             " crewMode=" + cfg.NormalizedCrewMode +
                             " allowCrew=" + ((flags & ChatPolicyFlags.AllowCrewChannel) != 0) +
@@ -271,14 +314,21 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
 
             if (action == "reload")
             {
-                _config = HeraldServerConfig.LoadOrCreate(_configPath);
+                if (!HeraldServerConfig.TryLoad(_configPath, out HeraldServerConfig? reloaded, out string loadErr) || reloaded == null)
+                {
+                    cmd.Reply = "Failed to reload Herald chat config (keeping current settings): " + loadErr;
+                    return true;
+                }
+                _config = reloaded;
                 _engine.UpdateConfig(_config);
                 SyncCrewStateAndFlagsLocked(isInitialSeed: false, resyncChangedPeers: false, excludeNetId: 0u);
                 _statusDirty = true;
                 BroadcastHistoryToAllOnlinePeersLocked();
                 WriteStatusSnapshotLocked();
+                LogStrictAllowlistWarningIfNeededLocked();
                 cmd.Reply = "Reloaded Herald chat config (policy=" + _config.NormalizedChatPolicy +
-                            ", enabled=" + _config.ChatEnabled + ").";
+                            ", enabled=" + _config.ChatEnabled +
+                            ", strictVerify=" + _config.StrictVerifyServerItems + ").";
                 return true;
             }
 
@@ -322,11 +372,13 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         if (_ctx == null || _engine == null) return;
 
         ChatSendMsg req = HeraldProtocol.DecodeChatSend(payload);
+        long nowMs = UtcNowMsProvider();
+        if (_engine.CanSubmitRateLimitPeek(sender.PlayerId, nowMs))
+            VerifyStrictItemsOnServerLocked(sender, req);
         Guid senderCrewId = ResolvePlayerCrewIdLocked(sender.PlayerId);
         Pos3D senderPos = new Pos3D(sender.RealX, sender.RealY, sender.RealZ);
         int gameDay = _ctx.GameDay;
         float tod = _ctx.TimeOfDay;
-        long nowMs = UtcNowMsProvider();
 
         if (!_engine.TrySubmitPlayerMessage(
                 sender.PlayerId,
@@ -486,20 +538,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             }
         }
 
-        int econCrewsCount = 0;
-        try
-        {
-            EconomyWorldSnapshot econ = _ctx.World.GetEconomySnapshot();
-            if (econ != null && econ.Crews != null)
-                econCrewsCount = econ.Crews.Length;
-        }
-        catch { }
-
-        bool anyMultiCrew = _distinctCrewsScratch.Count >= 2 || econCrewsCount >= 2;
-        ChatPolicyFlags beforeFlags = _engine.GetPolicyFlags();
-        _engine.SetDynamicCrewChannelEnabled(anyMultiCrew);
-        ChatPolicyFlags afterFlags = _engine.GetPolicyFlags();
-        bool policyChanged = beforeFlags != afterFlags;
+        bool policyChanged = RefreshDynamicCrewPolicyLocked(players);
 
         if (!resyncChangedPeers) return;
 
@@ -519,6 +558,220 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             if (_resyncPlayerIdsScratch.Contains(peer.PlayerId))
                 SendHistoryToPeerLocked(peer, reqOverride: null);
         }
+    }
+
+    private bool RefreshDynamicCrewPolicyLocked(IReadOnlyList<PlayerWorldSnapshot>? cachedPlayers = null)
+    {
+        if (_ctx == null || _engine == null) return false;
+        if (!string.Equals(_config.NormalizedCrewMode, HeraldServerConfig.CrewModeAuto, StringComparison.Ordinal))
+            return false;
+
+        bool anyMultiCrew;
+        if (_ctx.World.IsSingleCrewMode)
+        {
+            anyMultiCrew = false;
+        }
+        else
+        {
+            if (cachedPlayers == null)
+            {
+                IReadOnlyList<PlayerWorldSnapshot> players = _ctx.World.GetPlayers(includeOffline: true);
+                _distinctCrewsScratch.Clear();
+                for (int i = 0; i < players.Count; i++)
+                {
+                    if (players[i].CrewId != Guid.Empty)
+                        _distinctCrewsScratch.Add(players[i].CrewId);
+                }
+            }
+
+            if (_distinctCrewsScratch.Count >= 2)
+            {
+                anyMultiCrew = true;
+            }
+            else
+            {
+                int nonGlobalCrewsCount = 0;
+                bool anyExplicitTeam = false;
+                try
+                {
+                    EconomyWorldSnapshot econ = _ctx.World.GetEconomySnapshot();
+                    if (econ != null && econ.Crews != null)
+                    {
+                        for (int i = 0; i < econ.Crews.Length; i++)
+                        {
+                            CrewWorldSnapshot cr = econ.Crews[i];
+                            if (cr == null || cr.IsGlobalSingleCrew) continue;
+                            nonGlobalCrewsCount++;
+                            if (cr.IsExplicitTeam)
+                                anyExplicitTeam = true;
+                        }
+                    }
+                }
+                catch { }
+
+                anyMultiCrew = anyExplicitTeam || nonGlobalCrewsCount >= 2;
+            }
+        }
+
+        ChatPolicyFlags beforeFlags = _engine.GetPolicyFlags();
+        _engine.SetDynamicCrewChannelEnabled(anyMultiCrew);
+        ChatPolicyFlags afterFlags = _engine.GetPolicyFlags();
+        return beforeFlags != afterFlags;
+    }
+
+    private void LogStrictAllowlistWarningIfNeededLocked()
+    {
+        if (_ctx == null) return;
+        if (string.Equals(_config.NormalizedChatPolicy, HeraldServerConfig.ChatPolicyStrictItems, StringComparison.Ordinal) &&
+            _config.StrictVerifyServerItems &&
+            (_config.InkPrefabIndices.Length == 0 || _config.TotemPrefabIndices.Length == 0))
+        {
+            _ctx.LogWarning("[HeraldChat] strict_items + strictVerifyServerItems is active with empty inkPrefabIndices/totemPrefabIndices; " +
+                            "server verifies distinct nearby non-tombstone items, but configure prefab allowlists to enforce exact Ink Set / Totem types.");
+        }
+    }
+
+    private void VerifyStrictItemsOnServerLocked(PeerSessionSnapshot sender, ChatSendMsg req)
+    {
+        if (_ctx == null || _engine == null || req == null) return;
+        HeraldServerConfig cfg = _engine.ConfigSnapshot;
+        if (!cfg.ChatEnabled ||
+            !cfg.StrictVerifyServerItems ||
+            !string.Equals(cfg.NormalizedChatPolicy, HeraldServerConfig.ChatPolicyStrictItems, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        ChatMediumKind medium = (ChatMediumKind)req.MediumKind;
+        bool claimedInk = medium == ChatMediumKind.ScrollWithInk || medium == ChatMediumKind.ScrollWithInkAndTotem;
+        bool claimedTotem = medium == ChatMediumKind.ScrollWithTotem || medium == ChatMediumKind.ScrollWithInkAndTotem;
+        if (!claimedInk && !claimedTotem)
+            return;
+
+        IReadOnlyList<ItemWorldSnapshot>? nearbyItems = null;
+        IReadOnlyList<ItemWorldSnapshot> GetNearby()
+        {
+            if (nearbyItems == null)
+                nearbyItems = _ctx.World.GetNearbyItems(sender.PlayerId, ServerTotemVerifyRadiusMeters);
+            return nearbyItems;
+        }
+
+        bool verifiedInk = false;
+        uint matchedInkItemId = 0u;
+        if (claimedInk)
+        {
+            if (req.InkItemId != 0u)
+            {
+                if (_ctx.World.TryGetItem(req.InkItemId, out ItemWorldSnapshot inkItem) &&
+                    IsItemAccessibleToSender(sender, inkItem, ServerInkVerifyRadiusMeters, requireAliveHealth: false) &&
+                    MatchesPrefabAllowlist(inkItem.PrefabIndex, cfg.InkPrefabIndices))
+                {
+                    verifiedInk = true;
+                    matchedInkItemId = inkItem.ItemId;
+                }
+            }
+            else if (TryFindMatchingNearbyItem(sender, GetNearby(), ServerInkVerifyRadiusMeters, requireAliveHealth: false, cfg.InkPrefabIndices, excludeItemId: 0u, out uint foundInkId))
+            {
+                verifiedInk = true;
+                matchedInkItemId = foundInkId;
+            }
+        }
+
+        bool verifiedTotem = false;
+        // Skip totem verification if strict_items will already reject for missing ink.
+        if (claimedTotem && verifiedInk)
+        {
+            if (req.TotemItemId != 0u)
+            {
+                if (req.TotemItemId != matchedInkItemId &&
+                    _ctx.World.TryGetItem(req.TotemItemId, out ItemWorldSnapshot totemItem) &&
+                    IsItemAccessibleToSender(sender, totemItem, ServerTotemVerifyRadiusMeters, requireAliveHealth: true) &&
+                    MatchesPrefabAllowlist(totemItem.PrefabIndex, cfg.TotemPrefabIndices))
+                {
+                    verifiedTotem = true;
+                }
+            }
+            else if (TryFindMatchingNearbyItem(sender, GetNearby(), ServerTotemVerifyRadiusMeters, requireAliveHealth: true, cfg.TotemPrefabIndices, excludeItemId: matchedInkItemId, out _))
+            {
+                verifiedTotem = true;
+            }
+        }
+
+        ChatMediumKind effective = (verifiedInk && verifiedTotem) ? ChatMediumKind.ScrollWithInkAndTotem
+            : verifiedTotem ? ChatMediumKind.ScrollWithTotem
+            : verifiedInk ? ChatMediumKind.ScrollWithInk
+            : ChatMediumKind.Scroll;
+        req.MediumKind = (byte)effective;
+    }
+
+    private static bool TryFindMatchingNearbyItem(
+        PeerSessionSnapshot sender,
+        IReadOnlyList<ItemWorldSnapshot> nearby,
+        float maxRadiusMeters,
+        bool requireAliveHealth,
+        int[] prefabAllowlist,
+        uint excludeItemId,
+        out uint matchedItemId)
+    {
+        for (int i = 0; i < nearby.Count; i++)
+        {
+            ItemWorldSnapshot item = nearby[i];
+            if (item == null || (excludeItemId != 0u && item.ItemId == excludeItemId))
+                continue;
+            if (IsItemAccessibleToSender(sender, item, maxRadiusMeters, requireAliveHealth) &&
+                MatchesPrefabAllowlist(item.PrefabIndex, prefabAllowlist))
+            {
+                matchedItemId = item.ItemId;
+                return true;
+            }
+        }
+        matchedItemId = 0u;
+        return false;
+    }
+
+    private static bool IsItemAccessibleToSender(
+        PeerSessionSnapshot sender,
+        ItemWorldSnapshot? item,
+        float maxRadiusMeters,
+        bool requireAliveHealth)
+    {
+        if (item == null || item.ItemId == 0u || item.Placement == ItemPlacementKind.Tombstone)
+            return false;
+        if (requireAliveHealth && !(item.Health > -1f))
+            return false;
+        if (item.HolderPlayerId != Guid.Empty ||
+            item.Placement == ItemPlacementKind.PlayerHand ||
+            item.Placement == ItemPlacementKind.PlayerBelt)
+        {
+            return item.HolderPlayerId == sender.PlayerId;
+        }
+        if (sender.AboardBoatIndex != 0 && sender.AboardBoatIndex != ushort.MaxValue &&
+            item.BoatIndex != 0 && item.BoatIndex == sender.AboardBoatIndex)
+        {
+            return true;
+        }
+        if (!item.HasRealPos)
+            return false;
+        Pos3D senderPos = new Pos3D(sender.RealX, sender.RealY, sender.RealZ);
+        if (!senderPos.IsFiniteXZ)
+            return false;
+        double dx = (double)item.RealX - sender.RealX;
+        double dy = (double)item.RealY - sender.RealY;
+        double dz = (double)item.RealZ - sender.RealZ;
+        double r = (double)maxRadiusMeters;
+        return dx * dx + dy * dy + dz * dz <= r * r;
+    }
+
+    private static bool MatchesPrefabAllowlist(int prefabIndex, int[] allowlist)
+    {
+        if (allowlist == null || allowlist.Length == 0)
+            return true;
+        for (int i = 0; i < allowlist.Length; i++)
+        {
+            if (allowlist[i] == prefabIndex)
+                return true;
+        }
+        return false;
     }
 
     private Guid ResolvePlayerCrewIdLocked(Guid playerId)
@@ -551,12 +804,15 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         {
             HeraldServerConfig cfg = _engine.ConfigSnapshot;
             ChatPolicyFlags flags = _engine.GetPolicyFlags();
-            var map = new Dictionary<string, object>(11, StringComparer.Ordinal)
+            var map = new Dictionary<string, object>(14, StringComparer.Ordinal)
             {
                 { "pluginGuid", HeraldProtocol.ModGuid },
                 { "version", Version },
                 { "enabled", cfg.ChatEnabled },
                 { "policy", cfg.NormalizedChatPolicy },
+                { "strictVerifyServerItems", cfg.StrictVerifyServerItems },
+                { "inkPrefabAllowlistCount", cfg.InkPrefabIndices.Length },
+                { "totemPrefabAllowlistCount", cfg.TotemPrefabIndices.Length },
                 { "showSenderRegion", cfg.ChatShowSenderRegion },
                 { "crewMode", cfg.NormalizedCrewMode },
                 { "allowCrewChannel", (flags & ChatPolicyFlags.AllowCrewChannel) != 0 },

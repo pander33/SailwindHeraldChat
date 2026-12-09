@@ -46,6 +46,11 @@ namespace SailwindHeraldChat.Core
                 w.Write(msg.MediumKind);
                 w.Write(msg.ClientNonce);
                 WriteBoundedString(w, msg.Text, ChatEntryDto.MaxTextChars, ChatEntryDto.MaxTextUtf8Bytes);
+                if (msg.InkItemId != 0u || msg.TotemItemId != 0u)
+                {
+                    w.Write(msg.InkItemId);
+                    w.Write(msg.TotemItemId);
+                }
                 w.Flush();
                 byte[] bytes = ms.ToArray();
                 EnsureBudget(bytes.Length);
@@ -62,6 +67,18 @@ namespace SailwindHeraldChat.Core
                 byte medium = r.ReadByte();
                 uint nonce = r.ReadUInt32();
                 string text = ReadBoundedString(r, ChatEntryDto.MaxTextChars, ChatEntryDto.MaxTextUtf8Bytes);
+                uint inkItemId = 0u;
+                uint totemItemId = 0u;
+                long rem = RemainingBytes(r);
+                if (rem == 8)
+                {
+                    inkItemId = r.ReadUInt32();
+                    totemItemId = r.ReadUInt32();
+                }
+                else if (rem != 0)
+                {
+                    throw new InvalidDataException("Unexpected trailing bytes in ChatSend payload.");
+                }
                 if (!ChatEntryDto.IsValidChannel(channel) || channel == (byte)ChatChannel.System ||
                     !ChatEntryDto.IsValidMediumKind(medium) || medium == (byte)ChatMediumKind.ServerConsole)
                     throw new InvalidDataException("Invalid ChatSend header.");
@@ -72,6 +89,8 @@ namespace SailwindHeraldChat.Core
                     MediumKind = medium,
                     ClientNonce = nonce,
                     Text = text,
+                    InkItemId = inkItemId,
+                    TotemItemId = totemItemId,
                 };
             }
         }
