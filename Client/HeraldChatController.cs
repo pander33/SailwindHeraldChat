@@ -382,7 +382,9 @@ namespace SailwindHeraldChat.Client
             {
                 if (_model.AllowCrewChannel && Input.GetKeyDown(KeyCode.Tab))
                 {
-                    _model.CycleChannel(_hasTotemNearby);
+                    bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+                    if (shift) _model.ToggleViewFilter();
+                    else _model.CycleChannel(_hasTotemNearby);
                 }
                 else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
                 {
@@ -1035,7 +1037,9 @@ namespace SailwindHeraldChat.Client
 
             if (Input.GetKeyDown(KeyCode.Tab))
             {
-                _model.CycleChannel(_hasTotemNearby);
+                bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+                if (shift) _model.ToggleViewFilter();
+                else _model.CycleChannel(_hasTotemNearby);
                 RenderActiveSurface();
                 return;
             }

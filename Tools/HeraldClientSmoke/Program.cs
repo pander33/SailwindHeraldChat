@@ -397,6 +397,35 @@ namespace HeraldClientSmoke
             Assert(m.TakeSubmitDraft(out string cleanPartial) && cleanPartial == "A",
                 "TakeSubmitDraft must strip lone trailing high surrogate before wire encode");
 
+            // Shift+Tab crew-only view filter (FilterCrewOnly) filtering, header prefix, empty prompt, and auto-clear on !AllowCrewChannel
+            var crewFilterModel = new HeraldChatModel();
+            crewFilterModel.ApplyHistory(
+                chatEnabled: true,
+                policyFlags: (byte)(ChatPolicyFlags.ShowSenderRegion | ChatPolicyFlags.AllowCrewChannel),
+                latestMessageId: 20UL,
+                maxMessageChars: 240,
+                entries: new[]
+                {
+                    new ChatEntryDto { MessageId = 10UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine", GameDay = 1, GameTimeOfDay = 10f, Channel = (byte)ChatChannel.Global },
+                    new ChatEntryDto { MessageId = 20UL, SenderNetId = 3u, SenderName = "CrewMate", Text = "CrewLineOnly", GameDay = 1, GameTimeOfDay = 11f, Channel = (byte)ChatChannel.Crew },
+                },
+                currentlyReadingHerald: true);
+            Assert(crewFilterModel.ToggleViewFilter() && crewFilterModel.FilterCrewOnly, "ToggleViewFilter should enable FilterCrewOnly when AllowCrewChannel");
+            HeraldChatModel.FormattedHeraldPage filteredPage = crewFilterModel.FormatPage(40, 8, 1f, hasInk: true, hasTotem: true);
+            Assert(filteredPage.HeaderRight.StartsWith("[Crew] Pg ") &&
+                   filteredPage.BodyText.Contains("CrewLineOnly") &&
+                   !filteredPage.BodyText.Contains("GlobalLine"),
+                "FilterCrewOnly page formatting mismatch");
+            crewFilterModel.ApplyHistory(
+                chatEnabled: true,
+                policyFlags: (byte)ChatPolicyFlags.ShowSenderRegion,
+                latestMessageId: 20UL,
+                maxMessageChars: 240,
+                entries: Array.Empty<ChatEntryDto>(),
+                currentlyReadingHerald: true);
+            Assert(!crewFilterModel.FilterCrewOnly && !crewFilterModel.ToggleViewFilter(),
+                "FilterCrewOnly must auto-clear and refuse toggling when AllowCrewChannel is false");
+
             // 6 axis orientations in HeraldScrollLayoutMath
             var faces = new[]
             {
