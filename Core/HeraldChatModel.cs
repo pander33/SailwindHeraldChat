@@ -109,8 +109,11 @@ namespace SailwindHeraldChat.Core
             PolicyFlags = flags;
             if (ActiveChannel == ChatChannel.Crew && !AllowCrewChannel)
                 ActiveChannel = ChatChannel.Global;
-            if (!AllowCrewChannel)
+            if (!AllowCrewChannel && FilterCrewOnly)
+            {
                 FilterCrewOnly = false;
+                PageOffset = 0;
+            }
         }
 
         public void SetNotice(string text, float nowSec, float durationSec = 4.5f)
@@ -178,8 +181,11 @@ namespace SailwindHeraldChat.Core
             HasHistory = true;
             if (ActiveChannel == ChatChannel.Crew && !AllowCrewChannel)
                 ActiveChannel = ChatChannel.Global;
-            if (!AllowCrewChannel)
+            if (!AllowCrewChannel && FilterCrewOnly)
+            {
                 FilterCrewOnly = false;
+                PageOffset = 0;
+            }
 
             _entries.Clear();
             _seenIds.Clear();
@@ -239,15 +245,7 @@ namespace SailwindHeraldChat.Core
                 UnreadCount = 0;
             }
             else
-            {
-                _unreadIds.RemoveWhere(id => !_seenIds.Contains(id) || id <= LastReadMessageId);
-                for (int i = 0; i < _entries.Count; i++)
-                {
-                    if (_entries[i].MessageId > LastReadMessageId)
-                        _unreadIds.Add(_entries[i].MessageId);
-                }
-                UnreadCount = _unreadIds.Count;
-            }
+                RefreshUnreadCountsFromLastRead(evictBelowLastRead: true);
         }
 
         public void MergePeerMeshHistory(ChatEntryDto[] filteredEntries, bool currentlyReadingHerald)
@@ -295,6 +293,22 @@ namespace SailwindHeraldChat.Core
                 _unreadIds.Clear();
                 UnreadCount = 0;
             }
+            else
+                RefreshUnreadCountsFromLastRead(evictBelowLastRead: false);
+        }
+
+        private void RefreshUnreadCountsFromLastRead(bool evictBelowLastRead)
+        {
+            if (evictBelowLastRead)
+                _unreadIds.RemoveWhere(id => !_seenIds.Contains(id) || id <= LastReadMessageId);
+            else
+                _unreadIds.RemoveWhere(id => !_seenIds.Contains(id));
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                if (_entries[i].MessageId > LastReadMessageId)
+                    _unreadIds.Add(_entries[i].MessageId);
+            }
+            UnreadCount = _unreadIds.Count;
         }
 
         public IncomingOutcome ApplyIncoming(
@@ -400,7 +414,11 @@ namespace SailwindHeraldChat.Core
         {
             if (!AllowCrewChannel)
             {
-                FilterCrewOnly = false;
+                if (FilterCrewOnly)
+                {
+                    FilterCrewOnly = false;
+                    PageOffset = 0;
+                }
                 return false;
             }
             FilterCrewOnly = !FilterCrewOnly;

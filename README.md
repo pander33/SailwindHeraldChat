@@ -27,6 +27,7 @@ Replace traditional floating HUD chat boxes with a real parchment surface render
 | Close open desk Herald scroll | **Right-Click** the desk scroll (or walk > 3.2 m away) |
 | Start typing a dispatch | **Enter** while reading a Herald scroll |
 | Switch channel (`All` / `Region` ↔ `Crew`) | **Tab** (while reading or composing) |
+| Filter view (`All` ↔ `Crew` only) | **Shift+Tab** (while reading, when crew channel is enabled) |
 | Submit dispatch | **Enter** |
 | Cancel composition cleanly | **Esc** |
 | Paste from clipboard | **Ctrl+V** |

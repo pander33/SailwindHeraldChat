@@ -374,6 +374,20 @@ namespace HeraldClientSmoke
             }, currentlyReadingHerald: false);
             Assert(m.EntryCount == 2 && m.UnreadCount == 0, "First peer mesh merge should mark initial entries read");
 
+            var meshUnread = new HeraldChatModel();
+            ulong meshA = meshUnread.AllocatePeerMeshMessageId(2u, 1796745600000L);
+            meshUnread.MergePeerMeshHistory(new[]
+            {
+                new ChatEntryDto { MessageId = meshA, SenderNetId = 2u, SenderName = "Peer2", Text = "Initial", GameDay = 1, GameTimeOfDay = 10f, Channel = (byte)ChatChannel.Global },
+            }, currentlyReadingHerald: false);
+            ulong meshB = meshUnread.AllocatePeerMeshMessageId(3u, 1796745605000L);
+            meshUnread.MergePeerMeshHistory(new[]
+            {
+                new ChatEntryDto { MessageId = meshB, SenderNetId = 3u, SenderName = "Peer3", Text = "LaterFromSecondPeer", GameDay = 1, GameTimeOfDay = 10.5f, Channel = (byte)ChatChannel.Global },
+            }, currentlyReadingHerald: false);
+            Assert(meshUnread.EntryCount == 2 && meshUnread.UnreadCount == 1,
+                "Second PeerMesh merge with newer entries while not reading Herald must raise UnreadCount");
+
             // Slow-clock remote entry with slightly lower timestamp than LatestMessageId still raises UnreadCount, and MessageId==0 is rejected
             Assert(m.ApplyIncoming(false, new ChatEntryDto { MessageId = 0UL, SenderNetId = 4u, SenderName = "Bad", Text = "ZeroId", GameDay = 1, GameTimeOfDay = 10f }, 2u, false, 1f) == HeraldChatModel.IncomingOutcome.None,
                 "Non-notice MessageId==0 must be ignored");
@@ -381,6 +395,13 @@ namespace HeraldClientSmoke
             Assert(m.ApplyIncoming(false, new ChatEntryDto { MessageId = laggingId, SenderNetId = 4u, SenderName = "SlowPeer", Text = "Lag", GameDay = 1, GameTimeOfDay = 10f }, 2u, false, 1f) == HeraldChatModel.IncomingOutcome.NewRemoteMessage,
                 "Slow-clock remote PeerMesh entry must still be accepted");
             Assert(m.UnreadCount == 1, "Slow-clock remote PeerMesh entry must increment UnreadCount");
+            m.MergePeerMeshHistory(new[]
+            {
+                new ChatEntryDto { MessageId = idPeerA, SenderNetId = 2u, SenderName = "PeerA", Text = "Hello", GameDay = 1, GameTimeOfDay = 10f, Channel = (byte)ChatChannel.Global },
+                new ChatEntryDto { MessageId = idPeerB + 100UL, SenderNetId = 3u, SenderName = "PeerB", Text = "AfterLag", GameDay = 1, GameTimeOfDay = 11f, Channel = (byte)ChatChannel.Global },
+            }, currentlyReadingHerald: false);
+            Assert(m.UnreadCount == 2,
+                "MergePeerMeshHistory must preserve existing slow-clock lagging unread entry while adding newly merged unread entry");
             ulong nextLocal = m.AllocatePeerMeshMessageId(2u, 1796745600000L);
             Assert(nextLocal > idPeerB, "AllocatePeerMeshMessageId must always order above LatestMessageId");
 
@@ -399,32 +420,76 @@ namespace HeraldClientSmoke
 
             // Shift+Tab crew-only view filter (FilterCrewOnly) filtering, header prefix, empty prompt, and auto-clear on !AllowCrewChannel
             var crewFilterModel = new HeraldChatModel();
+            ChatEntryDto[] multiCrewAndGlobal =
+            {
+                new ChatEntryDto { MessageId = 10UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine", GameDay = 1, GameTimeOfDay = 10f, Channel = (byte)ChatChannel.Global },
+                new ChatEntryDto { MessageId = 11UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine2", GameDay = 1, GameTimeOfDay = 10.2f, Channel = (byte)ChatChannel.Global },
+                new ChatEntryDto { MessageId = 12UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine3", GameDay = 1, GameTimeOfDay = 10.4f, Channel = (byte)ChatChannel.Global },
+                new ChatEntryDto { MessageId = 13UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine4", GameDay = 1, GameTimeOfDay = 10.6f, Channel = (byte)ChatChannel.Global },
+                new ChatEntryDto { MessageId = 20UL, SenderNetId = 3u, SenderName = "CrewMate", Text = "CrewLineOnly", GameDay = 1, GameTimeOfDay = 11f, Channel = (byte)ChatChannel.Crew },
+                new ChatEntryDto { MessageId = 21UL, SenderNetId = 3u, SenderName = "CrewMate", Text = "CrewLine2", GameDay = 1, GameTimeOfDay = 11.2f, Channel = (byte)ChatChannel.Crew },
+                new ChatEntryDto { MessageId = 22UL, SenderNetId = 3u, SenderName = "CrewMate", Text = "CrewLine3", GameDay = 1, GameTimeOfDay = 11.4f, Channel = (byte)ChatChannel.Crew },
+            };
             crewFilterModel.ApplyHistory(
                 chatEnabled: true,
                 policyFlags: (byte)(ChatPolicyFlags.ShowSenderRegion | ChatPolicyFlags.AllowCrewChannel),
-                latestMessageId: 20UL,
+                latestMessageId: 22UL,
                 maxMessageChars: 240,
-                entries: new[]
-                {
-                    new ChatEntryDto { MessageId = 10UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine", GameDay = 1, GameTimeOfDay = 10f, Channel = (byte)ChatChannel.Global },
-                    new ChatEntryDto { MessageId = 20UL, SenderNetId = 3u, SenderName = "CrewMate", Text = "CrewLineOnly", GameDay = 1, GameTimeOfDay = 11f, Channel = (byte)ChatChannel.Crew },
-                },
+                entries: multiCrewAndGlobal,
                 currentlyReadingHerald: true);
             Assert(crewFilterModel.ToggleViewFilter() && crewFilterModel.FilterCrewOnly, "ToggleViewFilter should enable FilterCrewOnly when AllowCrewChannel");
-            HeraldChatModel.FormattedHeraldPage filteredPage = crewFilterModel.FormatPage(40, 8, 1f, hasInk: true, hasTotem: true);
+            Assert(crewFilterModel.ScrollPages(1, 40, 2) && crewFilterModel.PageOffset > 0, "Expected scrolled PageOffset > 0 while filtering Crew");
+            HeraldChatModel.FormattedHeraldPage filteredPage = crewFilterModel.FormatPage(40, 2, 1f, hasInk: true, hasTotem: true);
             Assert(filteredPage.HeaderRight.StartsWith("[Crew] Pg ") &&
-                   filteredPage.BodyText.Contains("CrewLineOnly") &&
+                   filteredPage.BodyText.Contains("CrewLine") &&
                    !filteredPage.BodyText.Contains("GlobalLine"),
                 "FilterCrewOnly page formatting mismatch");
+
+            ChatEntryDto[] globalOnlyEntries =
+            {
+                new ChatEntryDto { MessageId = 10UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine", GameDay = 1, GameTimeOfDay = 10f, Channel = (byte)ChatChannel.Global },
+                new ChatEntryDto { MessageId = 11UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine2", GameDay = 1, GameTimeOfDay = 10.2f, Channel = (byte)ChatChannel.Global },
+                new ChatEntryDto { MessageId = 12UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine3", GameDay = 1, GameTimeOfDay = 10.4f, Channel = (byte)ChatChannel.Global },
+                new ChatEntryDto { MessageId = 13UL, SenderNetId = 2u, SenderName = "GlobalSailor", Text = "GlobalLine4", GameDay = 1, GameTimeOfDay = 10.6f, Channel = (byte)ChatChannel.Global },
+            };
             crewFilterModel.ApplyHistory(
                 chatEnabled: true,
                 policyFlags: (byte)ChatPolicyFlags.ShowSenderRegion,
-                latestMessageId: 20UL,
+                latestMessageId: 22UL,
                 maxMessageChars: 240,
-                entries: Array.Empty<ChatEntryDto>(),
+                entries: globalOnlyEntries,
                 currentlyReadingHerald: true);
-            Assert(!crewFilterModel.FilterCrewOnly && !crewFilterModel.ToggleViewFilter(),
-                "FilterCrewOnly must auto-clear and refuse toggling when AllowCrewChannel is false");
+            Assert(!crewFilterModel.FilterCrewOnly && crewFilterModel.PageOffset == 0 && !crewFilterModel.ToggleViewFilter(),
+                "FilterCrewOnly and its PageOffset must auto-clear and refuse toggling when AllowCrewChannel is false");
+
+            Assert(crewFilterModel.ScrollPages(1, 40, 2) && crewFilterModel.PageOffset > 0,
+                "Expected Global scrolling while AllowCrewChannel is false");
+            int savedGlobalOffset = crewFilterModel.PageOffset;
+            Assert(!crewFilterModel.ToggleViewFilter() && crewFilterModel.PageOffset == savedGlobalOffset,
+                "ToggleViewFilter no-op when already unfiltered must preserve PageOffset");
+            crewFilterModel.ApplyHistory(
+                chatEnabled: true,
+                policyFlags: (byte)ChatPolicyFlags.ShowSenderRegion,
+                latestMessageId: 22UL,
+                maxMessageChars: 240,
+                entries: globalOnlyEntries,
+                currentlyReadingHerald: true);
+            Assert(crewFilterModel.PageOffset == savedGlobalOffset,
+                "ApplyHistory when already unfiltered and !AllowCrewChannel must preserve PageOffset");
+
+            crewFilterModel.ApplyHistory(
+                chatEnabled: true,
+                policyFlags: (byte)(ChatPolicyFlags.ShowSenderRegion | ChatPolicyFlags.AllowCrewChannel),
+                latestMessageId: 22UL,
+                maxMessageChars: 240,
+                entries: multiCrewAndGlobal,
+                currentlyReadingHerald: true);
+            crewFilterModel.ConfigureLocalFallback(true, ChatPolicyFlags.ShowSenderRegion | ChatPolicyFlags.AllowCrewChannel);
+            Assert(crewFilterModel.ToggleViewFilter() && crewFilterModel.ScrollPages(1, 40, 2) && crewFilterModel.PageOffset > 0,
+                "Expected scrolled PageOffset before ConfigureLocalFallback revokes AllowCrewChannel");
+            crewFilterModel.ConfigureLocalFallback(true, ChatPolicyFlags.ShowSenderRegion);
+            Assert(!crewFilterModel.FilterCrewOnly && crewFilterModel.PageOffset == 0,
+                "ConfigureLocalFallback revoking AllowCrewChannel must clear FilterCrewOnly and PageOffset");
 
             // 6 axis orientations in HeraldScrollLayoutMath
             var faces = new[]
