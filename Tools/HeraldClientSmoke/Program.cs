@@ -26,6 +26,8 @@ namespace HeraldClientSmoke
                 RunProtocolTests();
                 RunEngineTests();
                 RunModelAndLayoutTests();
+                RunUnreadChannelTests();
+                RunPageInteractionTests();
                 RunCecilAndSymbolAudits(repoRoot, sailwindDir);
                 RunSoloBridgeTest();
                 RunBoundBridgeAppDomainTest(repoRoot);
@@ -42,6 +44,8 @@ namespace HeraldClientSmoke
 
         private static string ResolveRepoRoot()
         {
+            string explicitRepo = Environment.GetEnvironmentVariable("SAILWIND_HERALD_REPO");
+            if (!string.IsNullOrEmpty(explicitRepo)) return Path.GetFullPath(explicitRepo);
             string dir = AppContext.BaseDirectory;
             for (int i = 0; i < 8 && !string.IsNullOrEmpty(dir); i++)
             {
@@ -298,6 +302,14 @@ namespace HeraldClientSmoke
                     3, 12f, new ChatSendMsg { Channel = (byte)ChatChannel.Crew, MediumKind = (byte)ChatMediumKind.ScrollWithInk, Text = "Secret tack" },
                     t0 + 200, out ChatEntryDto eCrew, out Guid scopedCrew, out _);
                 Assert(okCrew && eCrew.Channel == (byte)ChatChannel.Crew && scopedCrew == crewA, "Crew send failed");
+                int privateCount = engine.EntryCount;
+                bool noCrew = engine.TrySubmitPlayerMessage(
+                    bob, 3u, "Bob", Guid.Empty, new Pos3D(0f, 0f, 0f),
+                    3, 12f, new ChatSendMsg { Channel = (byte)ChatChannel.Crew, MediumKind = (byte)ChatMediumKind.ScrollWithInk, Text = "Stay private" },
+                    t0 + 300, out ChatEntryDto rejectedCrew, out Guid rejectedScope, out string crewNotice);
+                Assert(!noCrew && rejectedCrew.MessageId == 0UL && rejectedScope == Guid.Empty &&
+                    engine.EntryCount == privateCount && !string.IsNullOrEmpty(crewNotice),
+                    "Unavailable crew send must not create data for any audience");
 
                 // Rate limit kicks in on 3rd within 10s
                 bool okRate = engine.TrySubmitPlayerMessage(
@@ -519,9 +531,84 @@ namespace HeraldClientSmoke
             Console.WriteLine("  [PASS] HeraldChatModel, UTF-16 safety, PeerMesh & 3D LayoutMath");
         }
 
+        private static void RunUnreadChannelTests()
+        {
+            var model = new HeraldChatModel();
+            var world = new ChatEntryDto { MessageId = 11UL, Channel = (byte)ChatChannel.Global, SenderNetId = 2u, Text = "world" };
+            var crew = new ChatEntryDto { MessageId = 12UL, Channel = (byte)ChatChannel.Crew, SenderNetId = 2u, Text = "crew" };
+            var alert = new ChatEntryDto { MessageId = 13UL, Channel = (byte)ChatChannel.System, SenderNetId = 2u, Text = "system" };
+            model.ApplyIncoming(false, world, 1, false, 1f);
+            model.ApplyIncoming(false, crew, 1, false, 1f);
+            model.ApplyIncoming(false, alert, 1, false, 1f);
+            Assert(model.CountUnread(ChatChannel.Global) == 2 && model.CountUnread(ChatChannel.Crew) == 1,
+                "World includes system alerts, independently from crew");
+            model.MarkChannelRead(ChatChannel.Global);
+            Assert(model.UnreadCount == 1 && model.CountUnread(ChatChannel.Crew) == 1,
+                "Reading world must not clear off-tab crew messages");
+
+            var mesh = new HeraldChatModel();
+            mesh.MergePeerMeshHistory(Array.Empty<ChatEntryDto>(), false);
+            mesh.ApplyIncoming(false, world, 1, false, 1f);
+            mesh.MarkChannelRead(ChatChannel.Global);
+            mesh.MergePeerMeshHistory(new[] { world, crew }, false);
+            Assert(mesh.CountUnread(ChatChannel.Global) == 0 && mesh.CountUnread(ChatChannel.Crew) == 1,
+                "History merge must not resurrect read-channel entries");
+        }
+
+        private static void RunPageInteractionTests()
+        {
+            Assert(HeraldPageInteraction.TryPageUv(-0.25f, 0.25f, -0.5f, -0.5f, 1f, 1f,
+                1f, 1f, 0f, 0f, out float u, out float v) && u == 0.25f && v == 0.75f,
+                "Page hit should keep native bottom-left UV orientation");
+            Assert(HeraldPageInteraction.TryPageUv(-0.25f, 0.25f, -0.5f, -0.5f, 1f, 1f,
+                -1f, 1f, 1f, 0f, out u, out v) && u == 0.75f && v == 0.75f,
+                "Hit mapping should honor a flipped texture axis");
+            Assert(!HeraldPageInteraction.TryPageUv(0.6f, 0f, -0.5f, -0.5f, 1f, 1f,
+                1f, 1f, 0f, 0f, out _, out _) &&
+                !HeraldPageInteraction.TryPageUv(float.NaN, 0f, -0.5f, -0.5f, 1f, 1f,
+                1f, 1f, 0f, 0f, out _, out _),
+                "Outside-paper or non-finite hits must never select a tab");
+
+            var ime = new HeraldImeGuard();
+            ime.Observe(30, composing: true, submitHeld: true);
+            Assert(ime.BlocksSubmit(30) && ime.IsCompositionBoundary(30), "IME owns the candidate Enter");
+            ime.Observe(31, composing: false, submitHeld: true);
+            Assert(ime.BlocksSubmit(31), "Composition may clear before its commit key is delivered");
+            ime.Observe(34, composing: false, submitHeld: true);
+            Assert(ime.BlocksSubmit(34) && !ime.IsCompositionBoundary(34), "A held Enter must not send after the commit");
+            ime.Observe(35, composing: false, submitHeld: false);
+            ime.Observe(36, composing: false, submitHeld: true);
+            Assert(!ime.BlocksSubmit(36), "A new Enter after IME commit and key release is a real send");
+
+            string draft = "\u0416\u4E2D\u6587e\u0301\uD83C\uDF0A";
+            string edited = HeraldPageInteraction.DeleteTextElement(draft, draft.Length, draft.Length,
+                forward: false, out int caret);
+            Assert(edited == "\u0416\u4E2D\u6587e\u0301" && caret == edited.Length,
+                "Backspace should remove a complete surrogate pair without changing Cyrillic or CJK");
+            edited = HeraldPageInteraction.DeleteTextElement(edited, caret, caret, forward: false, out caret);
+            Assert(edited == "\u0416\u4E2D\u6587" && caret == 3, "Backspace should remove the combining mark with its base");
+            edited = HeraldPageInteraction.DeleteTextElement(draft, 1, 2, forward: false, out caret);
+            Assert(edited == "\u0416\u6587e\u0301\uD83C\uDF0A" && caret == 1, "Only the selected CJK character is removed");
+            Console.WriteLine("  [PASS] Native page UV mapping, IME submit gate and Unicode editing");
+        }
+
+        private static bool Calls(TypeDefinition type, string declaringType, string methodName)
+        {
+            foreach (MethodDefinition method in type.Methods)
+            {
+                if (!method.HasBody) continue;
+                foreach (var instruction in method.Body.Instructions)
+                    if (instruction.Operand is MethodReference called &&
+                        called.DeclaringType.FullName == declaringType && called.Name == methodName)
+                        return true;
+            }
+            return false;
+        }
+
         private static void RunCecilAndSymbolAudits(string repoRoot, string sailwindDir)
         {
-            string modDll = Path.Combine(repoRoot, "bin", "Release", "SailwindHeraldChat.dll");
+            string modDll = Environment.GetEnvironmentVariable("SAILWIND_HERALD_CLIENT_DLL");
+            if (string.IsNullOrEmpty(modDll)) modDll = Path.Combine(repoRoot, "bin", "Release", "SailwindHeraldChat.dll");
             Assert(File.Exists(modDll), "Built client DLL not found: " + modDll);
 
             string managedDir = Path.Combine(sailwindDir, "Sailwind_Data", "Managed");
@@ -541,6 +628,17 @@ namespace HeraldClientSmoke
                         Assert(!r.Name.Equals("SailwindCoop", StringComparison.OrdinalIgnoreCase),
                             "Zero-dep violation: SailwindHeraldChat references SailwindCoop!");
                     }
+
+                    var nativePage = FindType(modAsm, "SailwindHeraldChat.Client.HeraldNativePage");
+                    var view = FindType(modAsm, "SailwindHeraldChat.Client.HeraldParchmentUi");
+                    Assert(nativePage != null && Calls(nativePage, "UnityEngine.Material", "set_mainTexture"),
+                        "Herald must paint onto the native page material");
+                    Assert(view != null && Calls(view, "UnityEngine.Camera", "set_targetTexture") &&
+                        Calls(view, "UnityEngine.Canvas", "set_worldCamera") && Calls(view, "UnityEngine.Camera", "Render"),
+                        "Herald layout must render to a local texture");
+                    Assert(!Calls(nativePage, "UnityEngine.GameObject", "CreatePrimitive") &&
+                        !Calls(view, "UnityEngine.GameObject", "CreatePrimitive"),
+                        "Native page must not be replaced with a primitive");
 
                     // Ensure Core namespace (including nested/compiler-generated types) has zero Unity / BepInEx / HarmonyLib references.
                     foreach (TypeDefinition topType in modAsm.MainModule.Types)
@@ -578,11 +676,18 @@ namespace HeraldClientSmoke
                     Assert(FindType(gameAsm, "InventoryHotkeys") != null, "InventoryHotkeys missing");
                     TypeDefinition startMenuType = FindType(gameAsm, "StartMenu");
                     Assert(HasMethod(startMenuType, "LateUpdate", 0), "StartMenu.LateUpdate missing");
+                    TypeDefinition mouseBtnPtrType = FindType(gameAsm, "MouseButtonPointer");
+                    Assert(HasMethod(mouseBtnPtrType, "LateUpdate", 0), "MouseButtonPointer.LateUpdate missing");
+                    TypeDefinition goPointerType = FindType(gameAsm, "GoPointer");
+                    Assert(HasMethod(goPointerType, "MainButtonDown", 0) &&
+                           HasMethod(goPointerType, "AltButtonDown", 0),
+                        "GoPointer button methods missing");
                     TypeDefinition gameInputType = FindType(vrAsm, "GameInput") ?? FindType(gameAsm, "GameInput");
                     Assert(gameInputType != null &&
                            HasMethod(gameInputType, "GetKey", 1) &&
                            HasMethod(gameInputType, "GetKeyDown", 1) &&
-                           HasMethod(gameInputType, "GetKeyUp", 1),
+                           HasMethod(gameInputType, "GetKeyUp", 1) &&
+                           HasMethod(gameInputType, "GetScrollAxis", 0),
                         "GameInput expected methods missing");
                     TypeDefinition inputNameType = FindType(vrAsm, "InputName") ?? FindType(gameAsm, "InputName");
                     Assert(HasField(inputNameType, "Inventory"), "InputName.Inventory missing");

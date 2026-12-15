@@ -43,6 +43,7 @@ namespace SailwindHeraldChat.Core
         private readonly List<ChatEntryDto> _entries = new List<ChatEntryDto>();
         private readonly HashSet<ulong> _seenIds = new HashSet<ulong>();
         private readonly HashSet<ulong> _unreadIds = new HashSet<ulong>();
+        private readonly HashSet<ulong> _readInChannel = new HashSet<ulong>();
         private readonly HashSet<Guid> _seenPeerEventSet = new HashSet<Guid>();
         private readonly Queue<Guid> _seenPeerEventQueue = new Queue<Guid>();
         private bool _receivedFirstHistory;
@@ -82,6 +83,7 @@ namespace SailwindHeraldChat.Core
             _entries.Clear();
             _seenIds.Clear();
             _unreadIds.Clear();
+            _readInChannel.Clear();
             _seenPeerEventSet.Clear();
             _seenPeerEventQueue.Clear();
             _receivedFirstHistory = false;
@@ -212,9 +214,11 @@ namespace SailwindHeraldChat.Core
                 {
                     _seenIds.Remove(removedId);
                     _unreadIds.Remove(removedId);
+                    _readInChannel.Remove(removedId);
                 }
             }
 
+            _readInChannel.RemoveWhere(id => !_seenIds.Contains(id));
             LatestMessageId = maxSeen;
             if (maxSeen > _historyFloorId)
                 _historyFloorId = maxSeen;
@@ -274,6 +278,7 @@ namespace SailwindHeraldChat.Core
                 {
                     _seenIds.Remove(removedId);
                     _unreadIds.Remove(removedId);
+                    _readInChannel.Remove(removedId);
                 }
             }
 
@@ -305,7 +310,7 @@ namespace SailwindHeraldChat.Core
                 _unreadIds.RemoveWhere(id => !_seenIds.Contains(id));
             for (int i = 0; i < _entries.Count; i++)
             {
-                if (_entries[i].MessageId > LastReadMessageId)
+                if (_entries[i].MessageId > LastReadMessageId && !_readInChannel.Contains(_entries[i].MessageId))
                     _unreadIds.Add(_entries[i].MessageId);
             }
             UnreadCount = _unreadIds.Count;
@@ -347,6 +352,7 @@ namespace SailwindHeraldChat.Core
                 {
                     _seenIds.Remove(removedId);
                     _unreadIds.Remove(removedId);
+                    _readInChannel.Remove(removedId);
                 }
             }
 
@@ -373,6 +379,29 @@ namespace SailwindHeraldChat.Core
             UnreadCount = _unreadIds.Count;
             return IncomingOutcome.NewRemoteMessage;
         }
+
+        public void MarkChannelRead(ChatChannel channel)
+        {
+            foreach (ChatEntryDto entry in _entries)
+            {
+                if (InViewChannel(entry, channel) && _unreadIds.Remove(entry.MessageId))
+                    _readInChannel.Add(entry.MessageId);
+            }
+            UnreadCount = _unreadIds.Count;
+        }
+
+        public int CountUnread(ChatChannel channel)
+        {
+            int count = 0;
+            foreach (ChatEntryDto entry in _entries)
+                if (InViewChannel(entry, channel) && _unreadIds.Contains(entry.MessageId))
+                    count++;
+            return count;
+        }
+
+        public static bool InViewChannel(ChatEntryDto entry, ChatChannel channel)
+            => entry.Channel == (byte)channel ||
+               (channel == ChatChannel.Global && entry.Channel == (byte)ChatChannel.System);
 
         public void MarkAllRead()
         {

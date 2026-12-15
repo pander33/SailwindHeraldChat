@@ -35,13 +35,16 @@ namespace SailwindHeraldChat.Client
 
         public static HeraldChatController Active { get; private set; }
         public static volatile bool IsComposingFast;
-        public static volatile bool SuppressInventoryTabFast;
+        public static bool SuppressGameplayFast => IsComposingFast || Active?.OwnsPointerInput == true;
 
         private readonly CoopModBridge _bridge;
         private readonly ManualLogSource _log;
         private readonly HeraldChatModel _model = new HeraldChatModel();
+        private readonly HeraldParchmentUi _parchmentUi = new HeraldParchmentUi();
+        private readonly Dictionary<HeraldUiTab, string> _draftsByTab = new Dictionary<HeraldUiTab, string>();
+        private readonly List<ChatEntryDto> _filteredEntriesScratch = new List<ChatEntryDto>(64);
         private readonly HashSet<int> _heraldScrollIds = new HashSet<int>();
-        private readonly Dictionary<int, HeraldScrollSurface> _surfaces = new Dictionary<int, HeraldScrollSurface>();
+        private readonly HeraldNativePage _nativePage = new HeraldNativePage();
         private readonly Dictionary<int, GameObject> _unreadBadges = new Dictionary<int, GameObject>();
         private readonly List<ShipItem> _itemScratch = new List<ShipItem>(32);
         private readonly List<int> _deadIdsScratch = new List<int>(16);
@@ -61,10 +64,28 @@ namespace SailwindHeraldChat.Client
         private float _lastParchmentBroadcastAt = -99f;
         private bool _heraldHintShown;
         private uint _clientNonce;
-        private int _composeStartFrame = -1;
         private int _escapeConsumedFrame = -1;
-        private bool _wheelHandledThisFrame;
+        private int _rmbConsumedFrame = -1;
+        private int _overlayEnterConsumedFrame = -1;
+        private int _overlayTabConsumedFrame = -1;
+        private int _wheelHandledThisFrame = -1;
         private GoPointer _cachedPointer;
+
+        private HeraldUiTab _activeUiTab = HeraldUiTab.World;
+        private bool _overlayOpen;
+        private bool _pointerMode;
+        private bool _releasePointerClicks;
+        private int _mouseReleasedAt = -1;
+        private bool _restoreCursorAfterModal;
+        private CursorLockMode _previousCursorLock;
+        private bool _previousCursorVisible;
+        private bool _previousMouseLook;
+        private bool OwnsPointerInput => _pointerMode || _releasePointerClicks;
+        private bool _overlaySuspendedByExternalUi;
+        private bool _parchmentUiDirty;
+        private bool _lastOverlayNoticeVisible;
+        private bool _lastOverlayInputFocused;
+        private ChatRegionKind _lastOverlayRegion = ChatRegionKind.Unknown;
 
         private bool _sessionActive;
         private byte _topology;
@@ -80,14 +101,23 @@ namespace SailwindHeraldChat.Client
         public Func<bool> EnableSoundAlerts = () => true;
         public Func<bool> EnableToastHints = () => true;
         public Func<bool> AllowSoloScrollNotes = () => true;
+        public Func<KeyCode> TogglePointerKey = () => KeyCode.F5;
 
         public HeraldChatModel Model => _model;
         public HeraldTransportMode TransportMode => _transportMode;
-        public bool IsComposing => _model.IsComposing;
+        public bool IsComposing => _overlayOpen && !_overlaySuspendedByExternalUi && _parchmentUi.IsEditing;
+        public bool IsReadingInputActive => _overlayOpen && !_overlaySuspendedByExternalUi && CanStartComposing();
         public bool ConsumedEscapeThisFrame => _escapeConsumedFrame == Time.frameCount;
 
         public static bool IsEscapeConsumedThisFrame()
             => Active != null && Active.ConsumedEscapeThisFrame;
+
+        public static bool IsRmbConsumedThisFrame()
+            => Active != null && Active._rmbConsumedFrame == Time.frameCount;
+
+        public bool TryHandleDeskAltActivate(GoPointer pointer)
+            => pointer != null && _deskScroll != null && pointer.GetPointedAtItem() == _deskScroll &&
+               TryHandleScrollAltActivate(_deskScroll);
 
         public HeraldChatController(CoopModBridge bridge, ManualLogSource log)
         {
@@ -95,6 +125,14 @@ namespace SailwindHeraldChat.Client
             _log = log;
             Active = this;
             CoopRuntimeInterop.BindBridge(_bridge);
+
+            _parchmentUi.ResolveCompositionAnchor = ResolveImeCandidateAnchor;
+            _parchmentUi.TabSelected += OnOverlayTabSelected;
+            _parchmentUi.TabCycleRequested += OnOverlayTabCycleRequested;
+            _parchmentUi.SubmitRequested += OnOverlaySubmitRequested;
+            _parchmentUi.DraftChanged += OnOverlayDraftChanged;
+            _parchmentUi.ComposingFocusChanged += OnOverlayFocusChanged;
+            _parchmentUi.InputEscapeConsumed += OnOverlayInputEscapeConsumed;
 
             if (_bridge != null)
             {
@@ -115,7 +153,7 @@ namespace SailwindHeraldChat.Client
             get
             {
                 ShipItemScroll active = ResolveActiveHeraldScroll();
-                return active != null && _heraldScrollIds.Contains(active.GetInstanceID());
+                return _overlayOpen && !_overlaySuspendedByExternalUi && _nativePage.IsBoundTo(active);
             }
         }
 
@@ -143,25 +181,10 @@ namespace SailwindHeraldChat.Client
         public void OnScrollPickup(ShipItemScroll scroll)
         {
             if (scroll == null || !scroll.sold || scroll.held == null) return;
-            if (_deskScroll != null && _deskScroll != scroll)
-            {
-                CancelComposeInternal();
-                CloseDeskScroll();
-            }
+            if (_overlayOpen) CloseNativePage(vanillaTransition: IsHeraldScroll(scroll));
             _heldScroll = scroll;
-            if (_deskScroll == scroll)
-                _deskScroll = null;
-
-            if (!CanUseHeraldInCurrentMode()) return;
-
-            if (IsHeraldScroll(scroll))
-            {
-                _model.MarkAllRead();
-                _model.SnapToLatest();
-                RefreshBadges(Time.unscaledTime);
-                RenderActiveSurface();
-            }
-            else if (_sessionActive && !_heraldHintShown && _model.ChatEnabled)
+            _deskScroll = null;
+            if (CanUseHeraldInCurrentMode() && _sessionActive && !_heraldHintShown && _model.ChatEnabled)
             {
                 _heraldHintShown = true;
                 if (EnableToastHints == null || EnableToastHints())
@@ -172,155 +195,74 @@ namespace SailwindHeraldChat.Client
         public void OnScrollDrop(ShipItemScroll scroll)
         {
             if (scroll == null) return;
-            if (_heldScroll == scroll)
-            {
-                CancelComposeInternal();
-                _heldScroll = null;
-            }
-            if (_deskScroll == scroll)
-            {
-                CancelComposeInternal();
-                _deskScroll = null;
-            }
-            if (_surfaces.TryGetValue(scroll.GetInstanceID(), out HeraldScrollSurface surface))
-                surface.Hide(restoreManualPageIfHeld: false);
+            if (_heraldScrollIds.Contains(scroll.GetInstanceID()))
+                CloseNativePage(vanillaTransition: true);
+            if (_heldScroll == scroll) _heldScroll = null;
+            if (_deskScroll == scroll) _deskScroll = null;
             RefreshBadges(Time.unscaledTime);
         }
 
         public bool TryHandleScrollAltActivate(ShipItemScroll scroll)
         {
-            if (scroll == null || !scroll.sold || !CanUseHeraldInCurrentMode())
-                return false;
-
-            int id = scroll.GetInstanceID();
-            bool isDeskClose = scroll.held == null && _deskScroll == scroll && _heraldScrollIds.Contains(id);
-            if (scroll.held == null && !isDeskClose)
-                return false;
-
-            if (!IsHeraldScroll(scroll) && !_model.ChatEnabled && _model.EntryCount == 0)
-                return false;
-
-            if (isDeskClose || _heraldScrollIds.Contains(id))
+            if (scroll == null || !scroll.sold || !CanUseHeraldInCurrentMode()) return false;
+            if (IsHeraldScroll(scroll))
             {
-                _heraldScrollIds.Remove(id);
-                if (ActiveComposeScroll() == scroll)
-                    CancelComposeInternal();
-                if (_deskScroll == scroll)
-                    _deskScroll = null;
-                if (_surfaces.TryGetValue(id, out HeraldScrollSurface surface))
-                    surface.Hide(restoreManualPageIfHeld: scroll.held != null);
+                _rmbConsumedFrame = Time.frameCount;
+                CloseNativePage();
                 PlayParchmentLocalAndRemote();
-                RefreshBadges(Time.unscaledTime);
                 return true;
             }
-
-            if (_deskScroll != null && _deskScroll != scroll)
-                CloseDeskScroll();
-
-            _heldScroll = scroll;
-            _heraldScrollIds.Add(id);
-            _model.MarkAllRead();
-            _model.SnapToLatest();
-            ProbeNearbyItems();
-            RenderActiveSurface();
-            RefreshBadges(Time.unscaledTime);
-            PlayParchmentLocalAndRemote();
+            if (scroll.held == null || !IsGameplayUiClearForScrollInput() ||
+                (!_model.ChatEnabled && _model.EntryCount == 0))
+                return false;
+            if (!TryOpenNativePage(scroll, null, focusInput: false)) return false;
+            _rmbConsumedFrame = Time.frameCount;
             return true;
         }
 
         public bool TryHandleInkClickOnScroll(ShipItemScroll scroll, ShipItemInkSet ink)
         {
-            if (scroll == null || ink == null || !scroll.sold || !ink.sold || !CanUseHeraldInCurrentMode())
+            if (scroll == null || ink == null || !scroll.sold || !ink.sold ||
+                !CanUseHeraldInCurrentMode() || !CanStartComposing() ||
+                (!_model.ChatEnabled && _model.EntryCount == 0))
                 return false;
-            if (!CanStartComposing())
-                return false;
-            if (!_model.ChatEnabled && _model.EntryCount == 0)
-                return false;
-
-            if (_heldScroll != null && _heldScroll != scroll)
-                CancelComposeInternal();
-
-            if (_deskScroll != null && _deskScroll != scroll)
-                CloseDeskScroll();
-
-            int id = scroll.GetInstanceID();
-            _heraldScrollIds.Add(id);
-            if (scroll.held == null)
-                _deskScroll = scroll;
-            else
-                _heldScroll = scroll;
-
-            _model.MarkAllRead();
-            _model.SnapToLatest();
-            ProbeNearbyItems(preferredInk: ink);
-            if (_model.ChatEnabled)
-                BeginComposeInternal();
-            else
-                _model.SetNotice("Herald disabled by server.", Time.unscaledTime, 4f);
-            RenderActiveSurface();
-            RefreshBadges(Time.unscaledTime);
-            PlayParchmentLocalAndRemote();
-            return true;
+            if (scroll.held == null && !IsDeskScrollInReach(scroll)) return false;
+            return TryOpenNativePage(scroll, ink, focusInput: _model.ChatEnabled);
         }
 
         public bool TryHandleScrollWheel(ShipItemScroll scroll, float input)
         {
-            if (scroll == null || !scroll.sold || !CanUseHeraldInCurrentMode())
-                return false;
-            if (!IsHeraldScroll(scroll))
-                return false;
-            if (scroll != _heldScroll && scroll != _deskScroll)
-                return false;
-            if (!IsGameplayUiClearForScrollInput())
+            if (!_overlayOpen || _overlaySuspendedByExternalUi ||
+                scroll == null || !_nativePage.IsBoundTo(scroll) || !IsGameplayUiClearForScrollInput())
                 return false;
 
-            _wheelHandledThisFrame = true;
-            HeraldScrollSurface surface = GetOrCreateSurface(scroll);
-            if (surface != null)
-                surface.EnsureCalibrated();
-            int cols = surface != null ? surface.MaxCols : 32;
-            int lines = surface != null ? surface.MaxLines : 9;
-
-            if (input > 0.001f)
+            if (_wheelHandledThisFrame == Time.frameCount) return true;
+            _wheelHandledThisFrame = Time.frameCount;
+            if (Mathf.Abs(input) > 0.001f && _parchmentUi.ScrollPage(Mathf.Sign(input)))
             {
-                if (_model.ScrollPages(+1, cols, lines))
-                {
-                    PlayParchmentLocalAndRemote();
-                    if (surface != null) surface.BounceArrow(up: true);
-                    RenderActiveSurface();
-                }
+                _nativePage.BounceArrow(older: input > 0f);
+                PlayParchmentLocalAndRemote();
             }
-            else if (input < -0.001f)
-            {
-                if (_model.ScrollPages(-1, cols, lines))
-                {
-                    PlayParchmentLocalAndRemote();
-                    if (surface != null) surface.BounceArrow(up: false);
-                    RenderActiveSurface();
-                }
-            }
-
             return true;
         }
 
         public void Tick()
         {
-            _wheelHandledThisFrame = false;
-            IsComposingFast = _model.IsComposing;
+            UpdatePointerDrain();
+            if (!Application.isFocused)
+                ReleasePointerMode();
+            RestoreCursorAfterModalIfReady();
+            IsComposingFast = IsComposing;
 
             ReconcileSessionState();
 
             if (!CanUseHeraldInCurrentMode())
             {
-                SuppressInventoryTabFast = false;
-                if (_model.IsComposing) CancelComposeInternal();
-                if (_heldScroll != null || _deskScroll != null)
-                {
-                    HideAllSurfaces();
-                    _heldScroll = null;
-                    _deskScroll = null;
-                }
+                CloseNativePage();
+                _heldScroll = null;
+                _deskScroll = null;
                 if (_unreadBadges.Count > 0) DestroyAllBadges();
+                CoopRuntimeInterop.UpdateInputCapture(overlayOpen: false, composing: false, consumedEscapeThisFrame: false);
                 return;
             }
 
@@ -345,97 +287,52 @@ namespace SailwindHeraldChat.Client
 
             if (_heldScroll != null && _heldScroll.held == null)
             {
-                if (_surfaces.TryGetValue(_heldScroll.GetInstanceID(), out HeraldScrollSurface hs))
-                    hs.Hide(restoreManualPageIfHeld: false);
-                if (_model.IsComposing && _deskScroll == null)
-                    CancelComposeInternal();
+                if (IsHeraldScroll(_heldScroll)) CloseNativePage();
                 _heldScroll = null;
             }
 
-            if (_deskScroll != null)
-            {
-                Transform obs = CoopRuntimeInterop.ResolveLocalObserverTransform(_bridge);
-                bool validDesk = _deskScroll.sold && _deskScroll.held == null &&
-                                 _heraldScrollIds.Contains(_deskScroll.GetInstanceID()) &&
-                                 obs != null && (_deskScroll.transform.position - obs.position).sqrMagnitude <= DeskMaxDistanceSq;
-                if (!validDesk)
-                    CloseDeskScroll();
-            }
+            if (_deskScroll != null && (_deskScroll.held != null || !IsDeskScrollInReach(_deskScroll)))
+                CloseNativePage();
 
             ShipItemScroll active = ResolveActiveHeraldScroll();
             bool readingHerald = active != null && _heraldScrollIds.Contains(active.GetInstanceID());
 
-            if (_model.IsComposing && (!readingHerald || !CanContinueComposing()))
-                CancelComposeInternal();
-
             if (readingHerald && now >= _nextProximityAt)
             {
                 _nextProximityAt = now + ProximityPollSeconds;
+                bool prevInk = _hasInkNearby;
+                bool prevTotem = _hasTotemNearby;
                 ProbeNearbyItems();
-            }
-
-            if (_model.IsComposing)
-            {
-                ReadComposeInput();
-            }
-            else if (readingHerald && CanStartComposing())
-            {
-                if (_model.AllowCrewChannel && Input.GetKeyDown(KeyCode.Tab))
+                if (_overlayOpen && (prevInk != _hasInkNearby || prevTotem != _hasTotemNearby))
+                    _parchmentUiDirty = true;
+                if (_overlayOpen && TryResolveLocalObserverRealPos(out Pos3D pollPos))
                 {
-                    bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-                    if (shift) _model.ToggleViewFilter();
-                    else _model.CycleChannel(_hasTotemNearby);
-                }
-                else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
-                {
-                    ProbeNearbyItems();
-                    if (!_model.ChatEnabled)
+                    ChatRegionKind reg = HeraldChatEngine.ClassifyRegion(pollPos);
+                    if (reg != _lastOverlayRegion)
                     {
-                        _model.SetNotice("Herald disabled by server.", now, 4f);
-                    }
-                    else if (_model.RequireInkSet && !_hasInkNearby)
-                    {
-                        _model.SetNotice("Need Ink Set nearby to write.", now, 4f);
-                    }
-                    else
-                    {
-                        BeginComposeInternal();
+                        _lastOverlayRegion = reg;
+                        _parchmentUiDirty = true;
                     }
                 }
             }
 
-            if (readingHerald && active == _deskScroll && _heldScroll == null && !_wheelHandledThisFrame &&
-                IsGameplayUiClearForScrollInput() &&
-                !IsLocalPointerHoldingItem())
-            {
-                float wheel = Input.GetAxis("Mouse ScrollWheel");
-                if (Mathf.Abs(wheel) > 0.001f)
-                    TryHandleScrollWheel(_deskScroll, wheel);
-            }
-
-            if (readingHerald)
-            {
-                _model.MarkAllRead();
-                RenderActiveSurface();
-            }
+            if (_overlayOpen)
+                TickNativePage(active, now);
+            else
+                PublishInput(false);
 
             if (now >= _nextBadgeAt)
             {
                 _nextBadgeAt = now + BadgePollSeconds;
                 RefreshBadges(now);
             }
-
-            IsComposingFast = _model.IsComposing;
-            SuppressInventoryTabFast = readingHerald && _model.AllowCrewChannel && CanStartComposing();
-            CoopRuntimeInterop.UpdateInputCapture(_model.IsComposing, consumedEscapeThisFrame: ConsumedEscapeThisFrame);
         }
 
         public void Clear()
         {
-            CancelComposeInternal();
-            _heraldScrollIds.Clear();
-            HideAllSurfaces();
-            DestroyAllSurfaces();
+            CloseNativePage();
+            _draftsByTab.Clear();
+            _activeUiTab = HeraldUiTab.World;
             DestroyAllBadges();
             HeraldItemTracker.Clear();
             CoopRuntimeInterop.ResetSessionCache();
@@ -448,7 +345,6 @@ namespace SailwindHeraldChat.Client
             _heraldHintShown = false;
             _p2pHostEngine = null;
             _cachedPointer = null;
-            _wheelHandledThisFrame = false;
             _sessionActive = false;
             _topology = CoopModBridge.TopologyOffline;
             _localNetId = 0u;
@@ -461,17 +357,24 @@ namespace SailwindHeraldChat.Client
             _mergedMeshHistorySenders.Clear();
             _model.Reset();
             IsComposingFast = false;
-            SuppressInventoryTabFast = false;
         }
 
         public void Dispose()
         {
+            _parchmentUi.TabSelected -= OnOverlayTabSelected;
+            _parchmentUi.TabCycleRequested -= OnOverlayTabCycleRequested;
+            _parchmentUi.SubmitRequested -= OnOverlaySubmitRequested;
+            _parchmentUi.DraftChanged -= OnOverlayDraftChanged;
+            _parchmentUi.ComposingFocusChanged -= OnOverlayFocusChanged;
+            _parchmentUi.InputEscapeConsumed -= OnOverlayInputEscapeConsumed;
+
             if (_bridge != null)
             {
                 _bridge.SessionStarted -= OnSessionStarted;
                 _bridge.SessionEnded -= OnSessionEnded;
             }
             Clear();
+            _parchmentUi.Dispose();
             CoopRuntimeInterop.BindBridge(null);
             HeraldScrollAssets.DisposeStatic();
             if (ReferenceEquals(Active, this))
@@ -684,7 +587,7 @@ namespace SailwindHeraldChat.Client
                     hist.LatestMessageId,
                     hist.MaxMessageChars,
                     hist.Entries,
-                    IsReadingHeraldActive);
+                    currentlyReadingHerald: false);
             }
             else if (_transportMode == HeraldTransportMode.PeerMeshFallback)
             {
@@ -717,7 +620,7 @@ namespace SailwindHeraldChat.Client
                     }
                     filtered.Add(e);
                 }
-                _model.MergePeerMeshHistory(filtered.ToArray(), IsReadingHeraldActive);
+                _model.MergePeerMeshHistory(filtered.ToArray(), currentlyReadingHerald: false);
             }
             else
             {
@@ -866,18 +769,34 @@ namespace SailwindHeraldChat.Client
         private void ApplyIncomingClientMessage(ChatDeliverMsg deliver)
         {
             if (deliver == null) return;
-            bool reading = IsReadingHeraldActive;
+            bool pageVisible = IsReadingHeraldActive;
+            bool inTab = pageVisible && HeraldChatModel.InViewChannel(deliver.Entry, GetViewChannel());
+            bool readingLatest = inTab && _parchmentUi.IsAtLatest;
             HeraldChatModel.IncomingOutcome outcome = _model.ApplyIncoming(
-                deliver.IsNotice, deliver.Entry, _localNetId, reading, Time.unscaledTime);
+                deliver.IsNotice, deliver.Entry, _localNetId, currentlyReadingHerald: false, Time.unscaledTime);
+            if (readingLatest)
+                MarkVisibleChannelRead();
 
-            if (reading)
-                RenderActiveSurface();
+            if (pageVisible)
+            {
+                if (_overlayOpen && !_overlaySuspendedByExternalUi)
+                {
+                    _parchmentUiDirty = true;
+                    RefreshParchmentUi(forceRebuild: false);
+                    if (!deliver.IsNotice && inTab && outcome != HeraldChatModel.IncomingOutcome.None)
+                        _parchmentUi.NotifyNewMessageArrived();
+                }
+                else
+                {
+                    RenderActiveSurface();
+                }
+            }
 
             if (outcome == HeraldChatModel.IncomingOutcome.NewRemoteMessage)
             {
                 bool isSelf = _localNetId != 0u && deliver.Entry.SenderNetId == _localNetId;
                 if (!isSelf)
-                    NotifyIncomingDispatch(deliver.Entry, reading);
+                    NotifyIncomingDispatch(deliver.Entry, pageVisible);
             }
             RefreshBadges(Time.unscaledTime);
         }
@@ -1025,71 +944,13 @@ namespace SailwindHeraldChat.Client
             return false;
         }
 
-        private void ReadComposeInput()
+        private void SendChatTextInternal(string text, ChatChannel channel)
         {
-            if (Input.GetKeyDown(KeyCode.Escape))
-            {
-                _escapeConsumedFrame = Time.frameCount;
-                CancelComposeInternal(consumedEscapeThisFrame: true);
-                RenderActiveSurface();
-                return;
-            }
-
-            if (Input.GetKeyDown(KeyCode.Tab))
-            {
-                bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-                if (shift) _model.ToggleViewFilter();
-                else _model.CycleChannel(_hasTotemNearby);
-                RenderActiveSurface();
-                return;
-            }
-
-            bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            if (ctrl && Input.GetKeyDown(KeyCode.V))
-                _model.Paste(GUIUtility.systemCopyBuffer);
-
-            string typed = Input.inputString;
-            if (string.IsNullOrEmpty(typed)) return;
-
-            for (int i = 0; i < typed.Length; i++)
-            {
-                char c = typed[i];
-                if (c == '\b')
-                {
-                    _model.Backspace();
-                }
-                else if (c == '\r' || c == '\n')
-                {
-                    if (_composeStartFrame == Time.frameCount)
-                        continue;
-                    SubmitDraft();
-                    return;
-                }
-                else if (!char.IsControl(c))
-                {
-                    _model.AppendChar(c);
-                }
-            }
-        }
-
-        private void SubmitDraft()
-        {
-            if (!_model.TakeSubmitDraft(out string text))
-            {
-                IsComposingFast = false;
-                CoopRuntimeInterop.UpdateInputCapture(composing: false, consumedEscapeThisFrame: false);
-                RenderActiveSurface();
-                return;
-            }
-            IsComposingFast = false;
-            CoopRuntimeInterop.UpdateInputCapture(composing: false, consumedEscapeThisFrame: false);
-
             ProbeNearbyItems();
             ChatMediumKind medium = (_hasInkNearby && _hasTotemNearby) ? ChatMediumKind.ScrollWithInkAndTotem
                 : _hasTotemNearby ? ChatMediumKind.ScrollWithTotem
                 : _hasInkNearby ? ChatMediumKind.ScrollWithInk
                 : ChatMediumKind.Scroll;
-            ChatChannel channel = _model.EffectiveSendChannel(_hasTotemNearby);
 
             if (!_sessionActive)
             {
@@ -1097,6 +958,8 @@ namespace SailwindHeraldChat.Client
                 string soloText = HeraldChatEngine.SanitizeText(text, _model.MaxComposeChars);
                 if (soloText.Length > 0)
                 {
+                    bool hasPos = TryResolveLocalObserverRealPos(out Pos3D realPos);
+                    ChatRegionKind soloRegion = hasPos ? HeraldChatEngine.ClassifyRegion(realPos) : ChatRegionKind.Unknown;
                     var soloEntry = new ChatEntryDto
                     {
                         MessageId = _model.AllocatePeerMeshMessageId(1u, utcMs),
@@ -1105,8 +968,8 @@ namespace SailwindHeraldChat.Client
                         GameTimeOfDay = HeraldChatEngine.NormalizeTimeOfDay(Sun.sun != null ? Sun.sun.globalTime : 10f),
                         SenderNetId = 1u,
                         SenderName = "Captain",
-                        SenderRegion = (byte)ChatRegionKind.Unknown,
-                        Channel = (byte)ChatChannel.Global,
+                        SenderRegion = (byte)soloRegion,
+                        Channel = (byte)channel,
                         MediumKind = (byte)medium,
                         Text = soloText,
                     };
@@ -1157,11 +1020,19 @@ namespace SailwindHeraldChat.Client
             _model.SnapToLatest();
             try { if (UISoundPlayer.instance != null) UISoundPlayer.instance.PlayWritingSound(); } catch { }
             BroadcastNearbySoundCue(HeraldSoundCueKind.ChartWrite);
-            RenderActiveSurface();
+            if (_overlayOpen && !_overlaySuspendedByExternalUi)
+                RefreshParchmentUi(forceRebuild: false);
+            else
+                RenderActiveSurface();
         }
 
         private void SubmitPeerMeshRelay(ChatChannel channel, ChatMediumKind medium, string text)
         {
+            if (channel == ChatChannel.Crew)
+            {
+                _model.SetNotice("Crew channel is unavailable in this session.", Time.unscaledTime, 4f);
+                return;
+            }
             long utcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             string cleanText = HeraldChatEngine.SanitizeText(text, _model.MaxComposeChars);
             if (cleanText.Length == 0) return;
@@ -1181,7 +1052,7 @@ namespace SailwindHeraldChat.Client
                 SenderNetId = myNet,
                 SenderName = ResolvePeerDisplayName(myNet),
                 SenderRegion = (byte)region,
-                Channel = (byte)(channel == ChatChannel.Crew ? ChatChannel.Global : channel),
+                Channel = (byte)channel,
                 MediumKind = (byte)medium,
                 Text = cleanText,
             };
@@ -1212,33 +1083,549 @@ namespace SailwindHeraldChat.Client
             _peerMeshSenderPos[messageId] = pos;
         }
 
-        private void BeginComposeInternal()
+        private bool IsDeskScrollInReach(ShipItemScroll scroll)
         {
-            _composeStartFrame = Time.frameCount;
-            _model.BeginCompose();
-            IsComposingFast = true;
-            CoopRuntimeInterop.UpdateInputCapture(composing: true, consumedEscapeThisFrame: false);
+            Transform observer = CoopRuntimeInterop.ResolveLocalObserverTransform(_bridge);
+            return scroll != null && scroll.sold && scroll.held == null &&
+                observer != null && (scroll.transform.position - observer.position).sqrMagnitude <= DeskMaxDistanceSq;
         }
 
-        private void CancelComposeInternal(bool consumedEscapeThisFrame = false)
+        private bool TryOpenNativePage(ShipItemScroll scroll, ShipItemInkSet ink, bool focusInput)
         {
-            _model.CancelCompose();
-            IsComposingFast = false;
-            CoopRuntimeInterop.UpdateInputCapture(composing: false, consumedEscapeThisFrame: consumedEscapeThisFrame);
-        }
-
-        private void CloseDeskScroll()
-        {
-            if (_deskScroll != null)
+            CloseNativePage();
+            if (scroll.held == null)
+                _deskScroll = scroll;
+            else
+                _heldScroll = scroll;
+            _heraldScrollIds.Add(scroll.GetInstanceID());
+            _overlayOpen = true;
+            ProbeNearbyItems(preferredInk: ink);
+            if (!TryPresentNativePage(scroll))
             {
-                int id = _deskScroll.GetInstanceID();
-                _heraldScrollIds.Remove(id);
-                if (_surfaces.TryGetValue(id, out HeraldScrollSurface ds))
-                    ds.Hide(restoreManualPageIfHeld: false);
+                CloseNativePage();
+                return false;
             }
-            if (_heldScroll == null)
-                CancelComposeInternal();
+
+            MarkVisibleChannelRead();
+            _model.SnapToLatest();
+            if (focusInput) _parchmentUi.FocusInput();
+            PublishInput(IsComposing);
+            RefreshBadges(Time.unscaledTime);
+            PlayParchmentLocalAndRemote();
+            return true;
+        }
+
+        private bool TryPresentNativePage(ShipItemScroll scroll)
+        {
+            try
+            {
+                RefreshParchmentUi(forceRebuild: true);
+                return _nativePage.Bind(scroll, desk: scroll == _deskScroll, renderedTexture: _parchmentUi.PageTexture);
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[HeraldChat] Could not render the native scroll page: " + e.Message);
+                return false;
+            }
+        }
+
+        private void CloseNativePage(bool vanillaTransition = false)
+        {
+            if (_overlayOpen)
+            {
+                SaveCurrentTabDraft();
+                _overlayOpen = false;
+                _parchmentUi.Hide(preserveDraft: true);
+            }
+            ReleasePointerMode();
+            _nativePage.Restore(vanillaTransition);
+            _heraldScrollIds.Clear();
             _deskScroll = null;
+            _overlaySuspendedByExternalUi = false;
+            PublishInput(false);
+        }
+
+        private static void PublishInput(bool typing)
+        {
+            IsComposingFast = typing;
+            CoopRuntimeInterop.UpdateInputCapture(overlayOpen: Active?.OwnsPointerInput == true, composing: typing,
+                consumedEscapeThisFrame: IsEscapeConsumedThisFrame());
+        }
+
+        private void TickNativePage(ShipItemScroll active, float now)
+        {
+            if (active == null || GameState.sleeping || GameState.inBed != null ||
+                BoatCamera.on || GameState.currentShipyard != null)
+            {
+                CloseNativePage();
+                return;
+            }
+
+            if (!CanContinueComposing())
+            {
+                if (!_overlaySuspendedByExternalUi)
+                {
+                    SaveCurrentTabDraft();
+                    _overlaySuspendedByExternalUi = true;
+                    ReleasePointerMode();
+                    _parchmentUi.Hide(preserveDraft: true);
+                    _nativePage.Restore();
+                    PublishInput(false);
+                }
+                return;
+            }
+
+            if (_overlaySuspendedByExternalUi)
+            {
+                _overlaySuspendedByExternalUi = false;
+                if (!TryPresentNativePage(active))
+                {
+                    CloseNativePage();
+                    return;
+                }
+            }
+
+            TickPointerMode(active);
+            bool typing = IsComposing;
+            if (typing != _lastOverlayInputFocused)
+            {
+                _lastOverlayInputFocused = typing;
+                _parchmentUiDirty = true;
+            }
+
+            bool noticeVisible = !string.IsNullOrEmpty(_model.NoticeText) && now <= _model.NoticeUntilSec;
+            if (noticeVisible != _lastOverlayNoticeVisible)
+            {
+                _lastOverlayNoticeVisible = noticeVisible;
+                _parchmentUiDirty = true;
+            }
+
+            if (_activeUiTab == HeraldUiTab.Letters && !_model.AllowCrewChannel)
+                OnOverlayTabSelected(HeraldUiTab.World);
+
+            if (!typing)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape) && !ConsumedEscapeThisFrame && CanStartComposing())
+                {
+                    _escapeConsumedFrame = Time.frameCount;
+                    CloseNativePage();
+                    PlayParchmentLocalAndRemote();
+                    return;
+                }
+                if (Input.GetKeyDown(KeyCode.PageUp)) TryHandleScrollWheel(active, 1f);
+                else if (Input.GetKeyDown(KeyCode.PageDown)) TryHandleScrollWheel(active, -1f);
+                else if (!_pointerMode && active == _deskScroll && !GameState.VREnabled)
+                {
+                    if (_cachedPointer == null)
+                        _cachedPointer = UnityEngine.Object.FindObjectOfType<GoPointer>();
+                    // Only route ordinary gameplay wheel input when pointed at the desk scroll.
+                    if (_cachedPointer != null &&
+                        (_cachedPointer.GetHeldItem() == null || _cachedPointer.GetHeldItem() is ShipItemInkSet) &&
+                        _cachedPointer.GetPointedAtItem() == active)
+                    {
+                        float wheel = Input.GetAxis("Mouse ScrollWheel");
+                        if (Mathf.Abs(wheel) > 0.001f) TryHandleScrollWheel(active, wheel);
+                    }
+                }
+
+                if (Input.GetKeyDown(KeyCode.Tab) && _overlayTabConsumedFrame != Time.frameCount)
+                {
+                    bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+                    if (shift && _model.AllowCrewChannel)
+                        OnOverlayTabSelected(_activeUiTab == HeraldUiTab.Letters ? HeraldUiTab.World : HeraldUiTab.Letters);
+                    else
+                        OnOverlayTabCycleRequested(reverse: false);
+                }
+                else if ((Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) &&
+                         _overlayEnterConsumedFrame != Time.frameCount && CanStartComposing())
+                {
+                    ProbeNearbyItems();
+                    if (!_model.ChatEnabled)
+                        _model.SetNotice("Herald disabled by server.", now, 4f);
+                    else if (_model.RequireInkSet && !_hasInkNearby)
+                        _model.SetNotice("Keep an Ink Set nearby to write.", now, 4f);
+                    else
+                    {
+                        _overlayEnterConsumedFrame = Time.frameCount;
+                        _parchmentUi.FocusInput();
+                    }
+                    _parchmentUiDirty = true;
+                }
+            }
+
+            if (_parchmentUiDirty)
+                RefreshParchmentUi(forceRebuild: false);
+            _parchmentUi.TickVisuals();
+            if (_parchmentUi.IsAtLatest && _model.CountUnread(GetViewChannel()) > 0)
+            {
+                MarkVisibleChannelRead();
+                _parchmentUiDirty = true;
+                RefreshBadges(now);
+            }
+            _nativePage.UpdateArrows(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
+            PublishInput(IsComposing);
+        }
+
+        private KeyCode CurrentPointerKey => TogglePointerKey?.Invoke() ?? KeyCode.F5;
+
+        private string FormatPointerHint()
+        {
+            if (GameState.VREnabled || CurrentPointerKey == KeyCode.None) return "";
+            return _pointerMode ? CurrentPointerKey + " Look" : CurrentPointerKey + " Mouse";
+        }
+
+        private Vector2? ResolveImeCandidateAnchor(Vector2 pageUv)
+        {
+            Camera camera = CoopRuntimeInterop.PickRenderCamera();
+            return _nativePage.TryScreenAnchor(camera, pageUv, out Vector2 position) ? position : (Vector2?)null;
+        }
+
+        private void TickPointerMode(ShipItemScroll active)
+        {
+            if (!Application.isFocused || GameState.VREnabled || !_nativePage.IsBoundTo(active))
+            {
+                ReleasePointerMode();
+                return;
+            }
+
+            KeyCode key = CurrentPointerKey;
+            if (key == KeyCode.None)
+            {
+                ReleasePointerMode();
+                return;
+            }
+            if (Input.GetKeyDown(key) && !_parchmentUi.ImeOwnsControls && CanStartComposing())
+            {
+                if (_pointerMode) ReleasePointerMode();
+                else AcquirePointerMode();
+            }
+
+            if (!_pointerMode) return;
+            if (Input.GetKeyDown(KeyCode.Escape) && !IsComposing && !ConsumedEscapeThisFrame)
+            {
+                _escapeConsumedFrame = Time.frameCount;
+                ReleasePointerMode();
+                return;
+            }
+
+            if (_parchmentUi.ImeOwnsControls) return;
+            bool click = Input.GetMouseButtonDown(0);
+            float wheel = Input.GetAxis("Mouse ScrollWheel");
+            if (!click && Mathf.Abs(wheel) <= 0.001f) return;
+            Camera camera = CoopRuntimeInterop.PickRenderCamera();
+            if (!_nativePage.TryPointerUv(camera, Input.mousePosition, out Vector2 uv)) return;
+            if (click) _parchmentUi.TryClickTab(uv);
+            if (Mathf.Abs(wheel) > 0.001f) TryHandleScrollWheel(active, wheel);
+        }
+
+        private void AcquirePointerMode()
+        {
+            if (_pointerMode || _restoreCursorAfterModal || GameState.inCursorMenu ||
+                CoopRuntimeInterop.IsExternalCoopUiBlockingStart())
+                return;
+            _previousCursorLock = Cursor.lockState;
+            _previousCursorVisible = Cursor.visible;
+            _previousMouseLook = MouseLook.MouseLookIsEnabled();
+            _pointerMode = true;
+            _releasePointerClicks = false;
+            MouseLook.ToggleMouseLook(false);
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+            _parchmentUiDirty = true;
+            PublishInput(IsComposing);
+        }
+
+        public void HandleLostFocus()
+        {
+            ReleasePointerMode();
+            if (IsComposing) _parchmentUi.BlurInput();
+            PublishInput(false);
+        }
+
+        private void ReleasePointerMode()
+        {
+            if (!_pointerMode) return;
+            _pointerMode = false;
+            // Keep routing mouse releases to Herald until all buttons have been up for a frame.
+            _releasePointerClicks = true;
+            _mouseReleasedAt = -1;
+            _parchmentUiDirty = true;
+            if (ExternalUiOwnsCursor())
+                _restoreCursorAfterModal = GameState.playing;
+            else
+                RestorePriorCursor();
+            PublishInput(IsComposing);
+        }
+
+        private static bool ExternalUiOwnsCursor()
+            => GameState.inCursorMenu || CoopRuntimeInterop.IsExternalCoopUiBlockingContinue();
+
+        private void RestoreCursorAfterModalIfReady()
+        {
+            if (!_restoreCursorAfterModal) return;
+            if (!GameState.playing || GameState.currentlyLoading)
+            {
+                _restoreCursorAfterModal = false;
+                return;
+            }
+            if (ExternalUiOwnsCursor()) return;
+            _restoreCursorAfterModal = false;
+            // Do not clobber cursor settings the external modal already restored itself.
+            if (Cursor.lockState == CursorLockMode.None && Cursor.visible && !MouseLook.MouseLookIsEnabled())
+                RestorePriorCursor();
+        }
+
+        private void RestorePriorCursor()
+        {
+            MouseLook.ToggleMouseLook(_previousMouseLook);
+            Cursor.lockState = _previousCursorLock;
+            Cursor.visible = _previousCursorVisible;
+        }
+
+        private void UpdatePointerDrain()
+        {
+            if (!_releasePointerClicks) return;
+            if (Input.GetMouseButton(0) || Input.GetMouseButton(1) || Input.GetMouseButton(2))
+                _mouseReleasedAt = -1;
+            else if (_mouseReleasedAt < 0)
+                _mouseReleasedAt = Time.frameCount;
+            else if (_mouseReleasedAt != Time.frameCount)
+                _releasePointerClicks = false;
+        }
+
+        private ChatChannel GetViewChannel()
+        {
+            switch (_activeUiTab)
+            {
+                case HeraldUiTab.Region: return ChatChannel.Region;
+                case HeraldUiTab.Letters: return ChatChannel.Crew;
+                default: return ChatChannel.Global;
+            }
+        }
+
+        private void MarkVisibleChannelRead() => _model.MarkChannelRead(GetViewChannel());
+
+        private void RefreshParchmentUi(bool forceRebuild)
+        {
+            if (!_overlayOpen || _overlaySuspendedByExternalUi) return;
+            _parchmentUiDirty = false;
+
+            float now = Time.unscaledTime;
+            bool hasPos = TryResolveLocalObserverRealPos(out Pos3D localPos);
+            ChatRegionKind localRegion = hasPos ? HeraldChatEngine.ClassifyRegion(localPos) : ChatRegionKind.Unknown;
+            _lastOverlayRegion = localRegion;
+
+            ChatEntryDto[] all = _model.SnapshotEntries(HeraldChatModel.MaxStoredEntries);
+            _filteredEntriesScratch.Clear();
+            for (int i = 0; i < all.Length; i++)
+            {
+                ChatEntryDto e = all[i];
+                if (HeraldChatModel.InViewChannel(e, GetViewChannel()))
+                    _filteredEntriesScratch.Add(e);
+            }
+
+            bool hasNotice = !string.IsNullOrEmpty(_model.NoticeText) && now <= _model.NoticeUntilSec;
+            bool canCompose = _model.ChatEnabled && (!_model.RequireInkSet || _hasInkNearby);
+            string blockedReason = "";
+            if (!_model.ChatEnabled)
+                blockedReason = "Herald is disabled on this server.";
+            else if (_model.RequireInkSet && !_hasInkNearby)
+                blockedReason = "Keep an Ink Set nearby to write.";
+
+            string promptLabel;
+            switch (_activeUiTab)
+            {
+                case HeraldUiTab.World:
+                    promptLabel = (_model.RegionRangeWithoutTotem && !_hasTotemNearby)
+                        ? "No totem: sends to Region"
+                        : "Send to World";
+                    break;
+                case HeraldUiTab.Region:
+                    promptLabel = "Send to Region";
+                    break;
+                case HeraldUiTab.Letters:
+                    promptLabel = _model.AllowCrewChannel
+                        ? "Send to Crew"
+                        : "Crew channel unavailable";
+                    break;
+                default:
+                    promptLabel = "";
+                    break;
+            }
+
+            _draftsByTab.TryGetValue(_activeUiTab, out string savedDraft);
+
+            var state = new HeraldParchmentViewState
+            {
+                ActiveTab = _activeUiTab,
+                LocalRegion = localRegion,
+                StatusSubtitle = BuildSubtitleForTab(_activeUiTab, localRegion),
+                ChannelPromptLabel = promptLabel,
+                NoticeText = hasNotice ? _model.NoticeText : "",
+                ChatEnabled = _model.ChatEnabled,
+                CanCompose = canCompose,
+                ComposeBlockedReason = blockedReason,
+                MaxChars = _model.MaxComposeChars,
+                DraftText = savedDraft ?? "",
+                WorldUnread = _model.CountUnread(ChatChannel.Global),
+                RegionUnread = _model.CountUnread(ChatChannel.Region),
+                LettersUnread = _model.CountUnread(ChatChannel.Crew),
+                AllowCrewInLetters = _model.AllowCrewChannel,
+                TransportLabel = FormatTransportBadge(_transportMode),
+                PointerHint = FormatPointerHint(),
+            };
+
+            if (!_parchmentUi.IsVisible)
+                _parchmentUi.Show(state, _filteredEntriesScratch);
+            else
+                _parchmentUi.ApplyState(state, _filteredEntriesScratch, forceRebuildFeed: forceRebuild);
+        }
+
+        private void SaveCurrentTabDraft()
+        {
+            if (_parchmentUi.IsVisible)
+                _draftsByTab[_activeUiTab] = _parchmentUi.CurrentDraft;
+        }
+
+        private void OnOverlayTabCycleRequested(bool reverse)
+        {
+            _overlayTabConsumedFrame = Time.frameCount;
+            int count = _model.AllowCrewChannel ? 3 : 2;
+            int current = Math.Min((int)_activeUiTab, count - 1);
+            int next = (current + (reverse ? count - 1 : 1)) % count;
+            OnOverlayTabSelected((HeraldUiTab)next);
+        }
+
+        private void OnOverlayTabSelected(HeraldUiTab tab)
+        {
+            _overlayTabConsumedFrame = Time.frameCount;
+            if (_activeUiTab == tab || (tab == HeraldUiTab.Letters && !_model.AllowCrewChannel)) return;
+            SaveCurrentTabDraft();
+            bool wasFocused = _parchmentUi.IsInputFocused;
+            _activeUiTab = tab;
+            MarkVisibleChannelRead();
+            _draftsByTab.TryGetValue(tab, out string nextDraft);
+            _parchmentUi.SetDraftText(nextDraft ?? "");
+            PlayParchmentLocalAndRemote();
+            _parchmentUiDirty = true;
+            RefreshParchmentUi(forceRebuild: true);
+            if (wasFocused)
+                _parchmentUi.FocusInput();
+        }
+
+        private void OnOverlayDraftChanged(string draft)
+        {
+            _draftsByTab[_activeUiTab] = draft ?? "";
+        }
+
+        private void OnOverlayFocusChanged(bool focused)
+        {
+            _lastOverlayInputFocused = focused;
+            _parchmentUiDirty = true;
+            IsComposingFast = focused;
+            PublishInput(focused);
+        }
+
+        private void OnOverlayInputEscapeConsumed()
+        {
+            _escapeConsumedFrame = Time.frameCount;
+            SaveCurrentTabDraft();
+            _lastOverlayInputFocused = false;
+            _parchmentUiDirty = true;
+            IsComposingFast = false;
+            PublishInput(false);
+        }
+
+        private void OnOverlaySubmitRequested(string rawText)
+        {
+            if (_parchmentUi.ImeOwnsControls) return;
+            _overlayEnterConsumedFrame = Time.frameCount;
+            float now = Time.unscaledTime;
+            string trimmed = (rawText ?? "").Trim();
+            if (trimmed.Length == 0)
+            {
+                _parchmentUi.BlurInput();
+                _parchmentUiDirty = true;
+                return;
+            }
+
+            ProbeNearbyItems();
+            if (!_model.ChatEnabled)
+            {
+                _model.SetNotice("Herald is disabled on this server.", now, 4f);
+                _parchmentUiDirty = true;
+                RefreshParchmentUi(forceRebuild: false);
+                return;
+            }
+            if (_model.RequireInkSet && !_hasInkNearby)
+            {
+                _model.SetNotice("Keep an Ink Set nearby to write.", now, 4f);
+                _parchmentUiDirty = true;
+                RefreshParchmentUi(forceRebuild: false);
+                return;
+            }
+
+            ChatChannel targetChannel;
+            switch (_activeUiTab)
+            {
+                case HeraldUiTab.World:
+                    targetChannel = (_model.RegionRangeWithoutTotem && !_hasTotemNearby) ? ChatChannel.Region : ChatChannel.Global;
+                    break;
+                case HeraldUiTab.Region:
+                    targetChannel = ChatChannel.Region;
+                    break;
+                case HeraldUiTab.Letters:
+                    if (_model.AllowCrewChannel)
+                    {
+                        targetChannel = ChatChannel.Crew;
+                    }
+                    else
+                    {
+                        _model.SetNotice("Crew channel unavailable.", now, 4f);
+                        _parchmentUiDirty = true;
+                        RefreshParchmentUi(forceRebuild: false);
+                        return;
+                    }
+                    break;
+                default:
+                    targetChannel = ChatChannel.Global;
+                    break;
+            }
+
+            _draftsByTab[_activeUiTab] = "";
+            _parchmentUi.SetDraftText("");
+            _parchmentUi.BlurInput();
+            _parchmentUiDirty = true;
+            SendChatTextInternal(trimmed, targetChannel);
+        }
+
+        private static string BuildSubtitleForTab(HeraldUiTab tab, ChatRegionKind region)
+        {
+            switch (tab)
+            {
+                case HeraldUiTab.World:
+                    return "Dispatches from all archipelagos";
+                case HeraldUiTab.Region:
+                    return region == ChatRegionKind.OpenSea
+                        ? "Open waters · 25 km"
+                        : "Dispatches from this region";
+                case HeraldUiTab.Letters:
+                    return "Private crew dispatches";
+                default:
+                    return "Maritime Dispatches";
+            }
+        }
+
+        private static string FormatTransportBadge(HeraldTransportMode mode)
+        {
+            switch (mode)
+            {
+                case HeraldTransportMode.DedicatedServerPlugin: return "Dedicated";
+                case HeraldTransportMode.LegacyP2PHost: return "P2P Host";
+                case HeraldTransportMode.LegacyP2PGuest: return "P2P";
+                case HeraldTransportMode.PeerMeshFallback: return "PeerMesh";
+                default: return "Solo";
+            }
         }
 
         private ShipItemScroll ResolveActiveHeraldScroll()
@@ -1301,58 +1688,8 @@ namespace SailwindHeraldChat.Client
 
         private void RenderActiveSurface()
         {
-            ShipItemScroll active = ResolveActiveHeraldScroll();
-            if (active == null) return;
-            HeraldScrollSurface surface = GetOrCreateSurface(active);
-            if (surface == null) return;
-
-            surface.EnsureCalibrated();
-            float now = Time.unscaledTime;
-            bool hasNotice = !string.IsNullOrEmpty(_model.NoticeText) && now <= _model.NoticeUntilSec;
-            HeraldChatModel.FormattedHeraldPage formatted = _model.FormatPage(
-                surface.MaxCols,
-                surface.MaxLines,
-                now,
-                _hasInkNearby,
-                _hasTotemNearby);
-            surface.Show(deskMode: active == _deskScroll, formatted, _model.IsComposing, hasNotice);
-        }
-
-        private HeraldScrollSurface GetOrCreateSurface(ShipItemScroll scroll)
-        {
-            if (scroll == null) return null;
-            int id = scroll.GetInstanceID();
-            if (_surfaces.TryGetValue(id, out HeraldScrollSurface existing) && existing.IsValid)
-                return existing;
-
-            if (!HeraldScrollAssets.TryGetScrollParts(
-                    scroll,
-                    out Renderer pageRenderer,
-                    out GameObject arrowUp,
-                    out GameObject arrowDown,
-                    out MeshFilter filter,
-                    out Mesh openMesh,
-                    out Mesh closedMesh))
-            {
-                return null;
-            }
-
-            var created = new HeraldScrollSurface(scroll, pageRenderer, arrowUp, arrowDown, filter, openMesh, closedMesh);
-            _surfaces[id] = created;
-            return created;
-        }
-
-        private void HideAllSurfaces()
-        {
-            foreach (HeraldScrollSurface surface in _surfaces.Values)
-                surface.Hide(restoreManualPageIfHeld: true);
-        }
-
-        private void DestroyAllSurfaces()
-        {
-            foreach (HeraldScrollSurface surface in _surfaces.Values)
-                surface.Destroy();
-            _surfaces.Clear();
+            if (_overlayOpen && !_overlaySuspendedByExternalUi)
+                RefreshParchmentUi(forceRebuild: false);
         }
 
         private void DestroyAllBadges()
@@ -1503,34 +1840,8 @@ namespace SailwindHeraldChat.Client
             return false;
         }
 
-        private bool IsLocalPointerHoldingItem()
-        {
-            if (_cachedPointer == null)
-                _cachedPointer = UnityEngine.Object.FindObjectOfType<GoPointer>();
-            return _cachedPointer != null && _cachedPointer.GetHeldItem() != null;
-        }
-
-        private void PruneDeadSurfaces()
-        {
-            if (_surfaces.Count == 0) return;
-            _deadIdsScratch.Clear();
-            foreach (KeyValuePair<int, HeraldScrollSurface> kv in _surfaces)
-            {
-                if (!kv.Value.IsValid)
-                    _deadIdsScratch.Add(kv.Key);
-            }
-            for (int i = 0; i < _deadIdsScratch.Count; i++)
-            {
-                int id = _deadIdsScratch[i];
-                _surfaces[id].Destroy();
-                _surfaces.Remove(id);
-                _heraldScrollIds.Remove(id);
-            }
-        }
-
         private void RefreshBadges(float now)
         {
-            PruneDeadSurfaces();
 
             bool wantBadges = CanUseHeraldInCurrentMode() && _model.UnreadCount > 0;
             if (!wantBadges && _unreadBadges.Count == 0)

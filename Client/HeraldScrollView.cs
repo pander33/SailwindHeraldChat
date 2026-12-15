@@ -216,357 +216,166 @@ namespace SailwindHeraldChat.Client
     }
 
     /// <summary>
-    /// 3D parchment quad + 5 TextMesh elements projected dynamically onto a vanilla ShipItemScroll.
+    /// Local lease of the actual ShipItemScroll page. No clone and no extra visible geometry.
     /// </summary>
-    internal sealed class HeraldScrollSurface
+    internal sealed class HeraldNativePage
     {
-        private static readonly Color InkSepiaDark = new Color(0.14f, 0.10f, 0.07f, 1f);
-        private static readonly Color InkSepiaTitle = new Color(0.24f, 0.14f, 0.08f, 1f);
-        private static readonly Color InkSepiaMuted = new Color(0.35f, 0.24f, 0.15f, 1f);
-        private static readonly Color InkCompose = new Color(0.08f, 0.16f, 0.34f, 1f);
-        private static readonly Color InkNotice = new Color(0.55f, 0.14f, 0.09f, 1f);
-        private static readonly Color ParchmentDay = new Color(0.87f, 0.80f, 0.66f, 1f);
-        private static readonly Color ParchmentNightFloor = new Color(0.16f, 0.14f, 0.11f, 1f);
+        private ShipItemScroll _scroll;
+        private Renderer _renderer;
+        private Material _material;
+        private Texture _originalTexture;
+        private Texture _renderedTexture;
+        private GameObject _up;
+        private GameObject _down;
+        private MeshFilter _filter;
+        private Mesh _oldMesh;
+        private Mesh _openMesh;
+        private bool _desk;
+        private bool _wasEnabled;
+        private bool _wasUp;
+        private bool _wasDown;
 
-        private readonly ShipItemScroll _scroll;
-        private readonly Renderer _pageRenderer;
-        private readonly GameObject _arrowUp;
-        private readonly GameObject _arrowDown;
-        private readonly MeshFilter _scrollFilter;
-        private readonly Mesh _openMesh;
-        private readonly Mesh _closedMesh;
+        public bool IsBoundTo(ShipItemScroll scroll) => scroll != null && _scroll == scroll && _renderer != null;
 
-        private GameObject _root;
-        private GameObject _quadGo;
-        private Material _quadMat;
-        private TextMesh _headerLeft;
-        private TextMesh _headerRight;
-        private TextMesh _body;
-        private TextMesh _composer;
-        private TextMesh _footer;
-        private bool _visible;
-        private bool _openedDeskMesh;
-        private float _lastNightLerp = -1f;
-        private Vector3 _lastViewerSign;
-
-        public int MaxCols { get; private set; } = 32;
-        public int MaxLines { get; private set; } = 9;
-        public bool IsValid => _scroll != null && _pageRenderer != null;
-        public bool Visible => _visible;
-
-        public HeraldScrollSurface(
-            ShipItemScroll scroll,
-            Renderer pageRenderer,
-            GameObject arrowUp,
-            GameObject arrowDown,
-            MeshFilter scrollFilter,
-            Mesh openMesh,
-            Mesh closedMesh)
+        public bool Bind(ShipItemScroll scroll, bool desk, Texture renderedTexture)
         {
+            if (IsBoundTo(scroll)) return true;
+            Restore();
+            if (scroll == null || renderedTexture == null ||
+                !HeraldScrollAssets.TryGetScrollParts(scroll, out Renderer page, out GameObject up,
+                    out GameObject down, out MeshFilter filter, out Mesh openMesh, out _) ||
+                (desk && (filter == null || openMesh == null)))
+                return false;
+
+            // Vanilla OnLoad and FlipPage already set mainTexture on this per-renderer material.
+            // Never mutate sharedMaterial or the scroll's pages/currentPage.
+            Material material = page.material;
+            if (material == null || material.mainTexture == null) return false;
+
             _scroll = scroll;
-            _pageRenderer = pageRenderer;
-            _arrowUp = arrowUp;
-            _arrowDown = arrowDown;
-            _scrollFilter = scrollFilter;
+            _renderer = page;
+            _material = material;
+            _originalTexture = material.mainTexture;
+            _renderedTexture = renderedTexture;
+            _up = up;
+            _down = down;
+            _filter = filter;
+            _oldMesh = filter != null ? filter.sharedMesh : null;
             _openMesh = openMesh;
-            _closedMesh = closedMesh;
+            _desk = desk;
+            _wasEnabled = page.enabled;
+            _wasUp = up != null && up.activeSelf;
+            _wasDown = down != null && down.activeSelf;
+
+            if (desk) filter.sharedMesh = openMesh;
+            page.enabled = true;
+            material.mainTexture = renderedTexture;
+            return true;
         }
 
-        public void EnsureCalibrated()
+        private bool TryGetPageQuad(out Transform page, out Bounds bounds)
         {
-            if (!IsValid) return;
-            EnsureBuilt();
-            if (_root != null && (!_visible || ShouldRecalibrateBasis()))
-                CalibrateBasis();
+            page = null;
+            bounds = default;
+            if (_renderer == null || !_renderer.enabled || !_renderer.gameObject.activeInHierarchy ||
+                _material == null || _material.mainTexture != _renderedTexture)
+                return false;
+            MeshFilter filter = _renderer.GetComponent<MeshFilter>();
+            if (filter == null || filter.sharedMesh == null) return false;
+            bounds = filter.sharedMesh.bounds;
+            page = _renderer.transform;
+            // Supported vanilla page has a planar XY mesh and UV0 corners spanning [0,1].
+            return bounds.size.x > 0f && bounds.size.y > 0f && bounds.size.z < 0.01f;
         }
 
-        public void Show(bool deskMode, HeraldChatModel.FormattedHeraldPage pageData, bool composing, bool hasNotice)
+        public bool TryPointerUv(Camera camera, Vector2 screen, out Vector2 uv)
         {
-            if (!IsValid) return;
+            uv = default;
+            if (camera == null || !camera.pixelRect.Contains(screen) ||
+                !TryGetPageQuad(out Transform page, out Bounds bounds)) return false;
 
-            if (deskMode && _scroll.held == null && _scrollFilter != null && _openMesh != null)
+            Ray ray = camera.ScreenPointToRay(screen);
+            Vector3 localRayOrigin = page.InverseTransformPoint(ray.origin);
+            Vector3 localRayDirection = page.InverseTransformVector(ray.direction);
+            // The installed vanilla quad faces local -Z. Never hit controls from behind.
+            if (localRayDirection.z <= 0.0001f) return false;
+            float distance = (bounds.center.z - localRayOrigin.z) / localRayDirection.z;
+            if (distance < 0f || distance > 4f) return false;
+            Vector3 point = localRayOrigin + localRayDirection * distance;
+            Vector2 scale = _material.mainTextureScale;
+            Vector2 offset = _material.mainTextureOffset;
+            if (!HeraldPageInteraction.TryPageUv(point.x, point.y, bounds.min.x, bounds.min.y,
+                bounds.size.x, bounds.size.y, scale.x, scale.y, offset.x, offset.y, out float u, out float v))
+                return false;
+
+            foreach (RaycastHit hit in Physics.RaycastAll(ray, distance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
             {
-                _scrollFilter.sharedMesh = _openMesh;
-                _openedDeskMesh = true;
-            }
-            else if (_scroll.held != null)
-            {
-                _openedDeskMesh = false;
+                Transform obstruction = hit.collider != null ? hit.collider.transform : null;
+                if (obstruction != null && !obstruction.IsChildOf(_scroll.transform))
+                    return false;
             }
 
-            EnsureBuilt();
-            if (_root == null) return;
-
-            if (!_visible || ShouldRecalibrateBasis())
-                CalibrateBasis();
-
-            _visible = true;
-            _pageRenderer.enabled = false;
-            if (!_root.activeSelf)
-                _root.SetActive(true);
-
-            UpdateLighting();
-            ApplyContent(pageData, composing, hasNotice);
+            uv = new Vector2(u, v);
+            return true;
         }
 
-        public void Hide(bool restoreManualPageIfHeld)
+        public bool TryScreenAnchor(Camera camera, Vector2 uv, out Vector2 screen)
         {
-            if (_root != null && _root.activeSelf)
-                _root.SetActive(false);
-
-            bool wasVisible = _visible;
-            _visible = false;
-
-            if (_scroll != null)
-            {
-                if (_pageRenderer != null)
-                    _pageRenderer.enabled = restoreManualPageIfHeld && _scroll.held != null;
-
-                if (restoreManualPageIfHeld && _scroll.held != null)
-                {
-                    HeraldScrollAssets.InvokeUpdateArrows(_scroll);
-                }
-                else
-                {
-                    if (_arrowUp != null) _arrowUp.SetActive(false);
-                    if (_arrowDown != null) _arrowDown.SetActive(false);
-                }
-
-                if (_openedDeskMesh && _scroll.held == null && _scrollFilter != null && _closedMesh != null)
-                    _scrollFilter.sharedMesh = _closedMesh;
-            }
-            if (wasVisible && (_scroll == null || _scroll.held == null))
-                _openedDeskMesh = false;
+            screen = default;
+            if (camera == null || !TryGetPageQuad(out Transform page, out Bounds bounds)) return false;
+            Vector2 scale = _material.mainTextureScale;
+            Vector2 offset = _material.mainTextureOffset;
+            if (Mathf.Abs(scale.x) < 0.0001f || Mathf.Abs(scale.y) < 0.0001f) return false;
+            float x = (uv.x - offset.x) / scale.x;
+            float y = (uv.y - offset.y) / scale.y;
+            Vector3 point = camera.WorldToScreenPoint(page.TransformPoint(new Vector3(
+                bounds.min.x + bounds.size.x * x, bounds.min.y + bounds.size.y * y, bounds.center.z)));
+            if (point.z <= 0f) return false;
+            Vector2 projected = new Vector2(point.x, point.y);
+            if (!camera.pixelRect.Contains(projected)) return false;
+            screen = new Vector2(point.x, Screen.height - point.y);
+            return true;
         }
 
-        public void BounceArrow(bool up)
+        public void UpdateArrows(bool older, bool newer)
         {
-            GameObject arrow = up ? _arrowUp : _arrowDown;
-            if (arrow == null || !arrow.activeInHierarchy) return;
-            try
-            {
-                if (arrow.transform.localScale == Vector3.one && Juicebox.juice != null)
-                    Juicebox.juice.TweenScale(arrow, Vector3.one * 1.1f, 0.22f, JuiceboxTween.quadraticOut, returnToOrigin: true);
-            }
-            catch { }
+            if (_up != null && _up.activeSelf != older) _up.SetActive(older);
+            if (_down != null && _down.activeSelf != newer) _down.SetActive(newer);
         }
 
-        public void Destroy()
+        public void BounceArrow(bool older)
         {
-            Hide(restoreManualPageIfHeld: true);
-            if (_root != null)
-            {
-                UnityEngine.Object.Destroy(_root);
-                _root = null;
-            }
-            if (_quadMat != null)
-            {
-                UnityEngine.Object.Destroy(_quadMat);
-                _quadMat = null;
-            }
-            _quadGo = null;
-            _headerLeft = null;
-            _headerRight = null;
-            _body = null;
-            _composer = null;
-            _footer = null;
+            GameObject arrow = older ? _up : _down;
+            if (arrow != null && arrow.activeInHierarchy && arrow.transform.localScale == Vector3.one &&
+                Juicebox.juice != null)
+                Juicebox.juice.TweenScale(arrow, Vector3.one * 1.1f, 0.22f, JuiceboxTween.quadraticOut, returnToOrigin: true);
         }
 
-        private void EnsureBuilt()
+        public void Restore(bool vanillaTransition = false)
         {
-            if (_root != null || _pageRenderer == null) return;
+            if (_material != null && _material.mainTexture == _renderedTexture)
+                _material.mainTexture = _originalTexture;
 
-            HeraldScrollAssets.EnsureTextResources(out Font font, out Material textMat);
-            int layer = _pageRenderer.gameObject.layer;
-
-            _root = new GameObject("SailwindHeraldChat_Surface");
-            _root.layer = layer;
-            _root.transform.SetParent(_pageRenderer.transform, false);
-            _root.SetActive(false);
-
-            _quadGo = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            _quadGo.name = "HeraldParchmentQuad";
-            _quadGo.layer = layer;
-            Collider col = _quadGo.GetComponent<Collider>();
-            if (col != null)
+            // OnPickup/OnDrop may already have restored vanilla mesh/visibility and arrows.
+            // Only restore our snapshot when the item is still in the same held/desk state.
+            if (!vanillaTransition && _scroll != null && (_scroll.held == null) == _desk)
             {
-                col.enabled = false;
-                UnityEngine.Object.Destroy(col);
+                if (_renderer != null) _renderer.enabled = _wasEnabled;
+                if (_desk && _filter != null && _filter.sharedMesh == _openMesh)
+                    _filter.sharedMesh = _oldMesh;
+                if (_up != null) _up.SetActive(_wasUp);
+                if (_down != null) _down.SetActive(_wasDown);
             }
-            _quadGo.transform.SetParent(_root.transform, false);
-
-            MeshRenderer quadMr = _quadGo.GetComponent<MeshRenderer>();
-            if (quadMr != null)
-            {
-                quadMr.shadowCastingMode = ShadowCastingMode.Off;
-                quadMr.receiveShadows = true;
-                Material srcMat = _pageRenderer.sharedMaterial;
-                if (srcMat != null)
-                {
-                    _quadMat = new Material(srcMat)
-                    {
-                        name = "SailwindHeraldChat_ParchmentMat",
-                        hideFlags = HideFlags.HideAndDontSave,
-                    };
-                    if (_quadMat.HasProperty("_MainTex"))
-                        _quadMat.mainTexture = null;
-                    if (_quadMat.HasProperty("_Color"))
-                        _quadMat.color = ParchmentDay;
-                }
-                else
-                {
-                    Shader unlit = Shader.Find("Sprites/Default");
-                    if (unlit != null)
-                    {
-                        _quadMat = new Material(unlit)
-                        {
-                            name = "SailwindHeraldChat_ParchmentMat",
-                            hideFlags = HideFlags.HideAndDontSave,
-                            color = ParchmentDay,
-                        };
-                    }
-                }
-                if (_quadMat != null)
-                    quadMr.sharedMaterial = _quadMat;
-            }
-
-            _headerLeft = CreateText("HeraldHeaderLeft", _root.transform, layer, TextAnchor.UpperLeft, InkSepiaTitle, font, textMat);
-            _headerRight = CreateText("HeraldHeaderRight", _root.transform, layer, TextAnchor.UpperRight, InkSepiaMuted, font, textMat);
-            _body = CreateText("HeraldBody", _root.transform, layer, TextAnchor.UpperLeft, InkSepiaDark, font, textMat);
-            _composer = CreateText("HeraldComposer", _root.transform, layer, TextAnchor.LowerLeft, InkSepiaMuted, font, textMat);
-            _footer = CreateText("HeraldFooter", _root.transform, layer, TextAnchor.LowerLeft, InkSepiaMuted, font, textMat);
-
-            CalibrateBasis();
-        }
-
-        private static TextMesh CreateText(string name, Transform parent, int layer, TextAnchor anchor, Color color, Font font, Material mat)
-        {
-            var go = new GameObject(name);
-            go.layer = layer;
-            go.transform.SetParent(parent, false);
-            var tm = go.AddComponent<TextMesh>();
-            tm.richText = false;
-            tm.anchor = anchor;
-            tm.alignment = anchor == TextAnchor.UpperRight ? TextAlignment.Right : TextAlignment.Left;
-            tm.color = color;
-            tm.fontSize = 32;
-            tm.lineSpacing = 1.05f;
-            if (font != null) tm.font = font;
-            MeshRenderer mr = go.GetComponent<MeshRenderer>();
-            if (mr != null)
-            {
-                mr.shadowCastingMode = ShadowCastingMode.Off;
-                mr.receiveShadows = false;
-                if (mat != null) mr.sharedMaterial = mat;
-            }
-            return tm;
-        }
-
-        private bool ShouldRecalibrateBasis()
-        {
-            if (_pageRenderer == null) return false;
-            Camera cam = CoopRuntimeInterop.PickRenderCamera();
-            if (cam == null) return false;
-            Vector3 viewerLocal = _pageRenderer.transform.InverseTransformPoint(cam.transform.position);
-            Vector3 delta = viewerLocal - _lastViewerSign;
-            return delta.sqrMagnitude > 0.04f;
-        }
-
-        private void CalibrateBasis()
-        {
-            if (_root == null || _pageRenderer == null) return;
-
-            MeshFilter mf = _pageRenderer.GetComponent<MeshFilter>();
-            Bounds b = (mf != null && mf.sharedMesh != null)
-                ? mf.sharedMesh.bounds
-                : new Bounds(Vector3.zero, new Vector3(0.32f, 0.42f, 0.01f));
-
-            Camera cam = CoopRuntimeInterop.PickRenderCamera();
-            Vector3 viewerLocal = cam != null
-                ? _pageRenderer.transform.InverseTransformPoint(cam.transform.position)
-                : b.center + new Vector3(0f, 0f, -1f);
-            _lastViewerSign = viewerLocal;
-
-            bool hasArrows = _arrowUp != null && _arrowDown != null;
-            Vector3 upArrowLocal = hasArrows ? _pageRenderer.transform.InverseTransformPoint(_arrowUp.transform.position) : Vector3.zero;
-            Vector3 downArrowLocal = hasArrows ? _pageRenderer.transform.InverseTransformPoint(_arrowDown.transform.position) : Vector3.zero;
-
-            HeraldScrollLayoutMath.PageBasis basis = HeraldScrollLayoutMath.ComputePageBasis(
-                new HeraldScrollLayoutMath.Vec3(b.center.x, b.center.y, b.center.z),
-                new HeraldScrollLayoutMath.Vec3(b.size.x, b.size.y, b.size.z),
-                new HeraldScrollLayoutMath.Vec3(upArrowLocal.x, upArrowLocal.y, upArrowLocal.z),
-                new HeraldScrollLayoutMath.Vec3(downArrowLocal.x, downArrowLocal.y, downArrowLocal.z),
-                hasArrows,
-                new HeraldScrollLayoutMath.Vec3(viewerLocal.x, viewerLocal.y, viewerLocal.z));
-
-            _root.transform.localPosition = new Vector3(basis.Center.X, basis.Center.Y, basis.Center.Z);
-            _root.transform.localRotation = Quaternion.LookRotation(
-                new Vector3(-basis.FrontNormal.X, -basis.FrontNormal.Y, -basis.FrontNormal.Z),
-                new Vector3(basis.Up.X, basis.Up.Y, basis.Up.Z));
-            _root.transform.localScale = Vector3.one;
-
-            if (_quadGo != null)
-            {
-                _quadGo.transform.localPosition = new Vector3(0f, 0f, -0.0012f);
-                _quadGo.transform.localRotation = Quaternion.identity;
-                _quadGo.transform.localScale = new Vector3(basis.Width * 0.96f, basis.Height * 0.96f, 1f);
-            }
-
-            float usableW = basis.Width * 0.86f;
-            float usableH = basis.Height * 0.86f;
-            HeraldScrollLayoutMath.VerticalMetrics vm = HeraldScrollLayoutMath.ComputeVerticalMetrics(usableH);
-
-            MaxLines = vm.MaxLines;
-            MaxCols = Mathf.Clamp((int)(usableW / (vm.BodyLineH * 0.48f)), 24, 44);
-
-            const float textZ = -0.0028f;
-            PlaceText(_headerLeft, -usableW * 0.5f, vm.HeaderY, textZ, vm.HeaderCharSize);
-            PlaceText(_headerRight, usableW * 0.5f, vm.HeaderY, textZ, vm.FooterCharSize);
-            PlaceText(_body, -usableW * 0.5f, vm.BodyY, textZ, vm.BodyCharSize);
-            PlaceText(_composer, -usableW * 0.5f, vm.ComposerY, textZ, vm.ComposerCharSize);
-            PlaceText(_footer, -usableW * 0.5f, vm.FooterY, textZ, vm.FooterCharSize);
-        }
-
-        private static void PlaceText(TextMesh tm, float x, float y, float z, float charSize)
-        {
-            if (tm == null) return;
-            tm.transform.localPosition = new Vector3(x, y, z);
-            tm.transform.localRotation = Quaternion.identity;
-            tm.characterSize = charSize;
-        }
-
-        private void ApplyContent(HeraldChatModel.FormattedHeraldPage pageData, bool composing, bool hasNotice)
-        {
-            if (_headerLeft != null) _headerLeft.text = pageData.HeaderLeft ?? "";
-            if (_headerRight != null) _headerRight.text = pageData.HeaderRight ?? "";
-            if (_body != null) _body.text = pageData.BodyText ?? "";
-            if (_composer != null)
-            {
-                _composer.text = pageData.ComposerLine ?? "";
-                _composer.color = hasNotice ? InkNotice : composing ? InkCompose : InkSepiaMuted;
-            }
-            if (_footer != null) _footer.text = pageData.FooterLine ?? "";
-
-            if (_arrowUp != null) _arrowUp.SetActive(pageData.CanScrollOlder);
-            if (_arrowDown != null) _arrowDown.SetActive(pageData.CanScrollNewer);
-        }
-
-        private void UpdateLighting()
-        {
-            if (_quadMat == null) return;
-            float night = 0f;
-            if (GameState.playing && Sun.sun != null)
-            {
-                try { night = Mathf.Clamp01(Sun.sun.GetNightLerp()); } catch { night = 0f; }
-            }
-            if (Mathf.Abs(night - _lastNightLerp) < 0.02f) return;
-            _lastNightLerp = night;
-
-            if (_quadMat.HasProperty("_EmissionColor"))
-            {
-                _quadMat.EnableKeyword("_EMISSION");
-                _quadMat.SetColor("_EmissionColor", ParchmentNightFloor * night);
-            }
+            _scroll = null;
+            _renderer = null;
+            _material = null;
+            _originalTexture = null;
+            _renderedTexture = null;
+            _up = null;
+            _down = null;
+            _filter = null;
+            _openMesh = null;
+            _oldMesh = null;
         }
     }
 }

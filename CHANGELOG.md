@@ -2,6 +2,13 @@
 
 All notable changes to **SailwindHeraldChat** will be documented in this file.
 
+## Unreleased
+
+- Messages now appear on the scroll's own page. Closing Herald restores the original page.
+- The scroll uses darker ink, a new font and English labels. Unread counts and drafts are separate for each channel.
+- On desktop, press F5 to show the cursor and click a channel tab. Keyboard controls still work without the cursor.
+- Added support for composing messages with an input method (IME) and using installed fonts for Cyrillic, Chinese, Japanese and Korean.
+
 ## [1.0.0] - 2026-12-08
 
 ### Added

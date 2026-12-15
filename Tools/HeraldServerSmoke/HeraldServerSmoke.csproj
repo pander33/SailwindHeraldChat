@@ -16,9 +16,17 @@
     <ProjectReference Include="..\..\ServerPlugin\SailwindHeraldChat.ServerPlugin.csproj" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <SailwindCoopServerDir>$([System.IO.Path]::GetDirectoryName('$(SailwindCoopServerDll)'))</SailwindCoopServerDir>
+    <SailwindCoopServerContractsDll>$(SailwindCoopServerDir)\SailwindCoop.Server.Contracts.dll</SailwindCoopServerContractsDll>
+  </PropertyGroup>
+
   <ItemGroup>
     <Reference Include="SailwindCoop.Server">
       <HintPath>$(SailwindCoopServerDll)</HintPath>
+    </Reference>
+    <Reference Include="SailwindCoop.Server.Contracts" Condition="Exists('$(SailwindCoopServerContractsDll)')">
+      <HintPath>$(SailwindCoopServerContractsDll)</HintPath>
     </Reference>
   </ItemGroup>
 

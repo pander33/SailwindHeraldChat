@@ -77,12 +77,14 @@ namespace SailwindHeraldChat.ModBridge
             _lastPublishedCaptureFlags = byte.MaxValue;
         }
 
-        public static void UpdateInputCapture(bool composing, bool consumedEscapeThisFrame)
+        public static void UpdateInputCapture(bool overlayOpen, bool composing, bool consumedEscapeThisFrame)
         {
             if (!CoopModBridge.HasBridgeV2 || _boundBridge == null)
                 return;
 
             byte flags = CoopModBridge.CaptureNone;
+            if (overlayOpen)
+                flags |= CoopModBridge.CaptureSuppressGameplayInput;
             if (composing)
                 flags |= (byte)(CoopModBridge.CaptureTypingText | CoopModBridge.CaptureSuppressGameplayInput);
             if (consumedEscapeThisFrame)
@@ -181,7 +183,8 @@ namespace SailwindHeraldChat.ModBridge
             try
             {
                 if (_suppressOwnHookDepth == 0 &&
-                    (HeraldChatController.IsComposingFast || HeraldChatController.IsEscapeConsumedThisFrame()))
+                    (HeraldChatController.SuppressGameplayFast ||
+                     HeraldChatController.IsEscapeConsumedThisFrame()))
                 {
                     __result = true;
                 }

@@ -36,6 +36,14 @@ namespace SailwindHeraldChat.Client
                 prefix: nameof(PreGameInputBool));
             installed += TryPatch(harmony, log, ref total, typeof(GameInput), "GetKeyUp", new[] { typeof(InputName) },
                 prefix: nameof(PreGameInputBool));
+            installed += TryPatch(harmony, log, ref total, typeof(GameInput), "GetScrollAxis", Type.EmptyTypes,
+                prefix: nameof(PreGameInputScrollAxis));
+            installed += TryPatch(harmony, log, ref total, typeof(MouseButtonPointer), "LateUpdate", Type.EmptyTypes,
+                prefix: nameof(PreMouseButtonPointerLateUpdate));
+            installed += TryPatch(harmony, log, ref total, typeof(GoPointer), "MainButtonDown", Type.EmptyTypes,
+                prefix: nameof(PreGoPointerButtonDown));
+            installed += TryPatch(harmony, log, ref total, typeof(GoPointer), "AltButtonDown", Type.EmptyTypes,
+                prefix: nameof(PreGoPointerButtonDown), postfix: nameof(PostGoPointerAltButtonDown));
             installed += TryPatch(harmony, log, ref total, typeof(InventoryHotkeys), "Update", Type.EmptyTypes,
                 prefix: nameof(PreInventoryHotkeysUpdate));
             installed += TryPatch(harmony, log, ref total, typeof(ShipItem), "Awake", Type.EmptyTypes,
@@ -163,12 +171,58 @@ namespace SailwindHeraldChat.Client
 
         private static bool PreGameInputBool(InputName __0, ref bool __result)
         {
-            if (HeraldChatController.IsComposingFast)
+            if (HeraldChatController.SuppressGameplayFast)
             {
                 __result = false;
                 return false;
             }
-            if (__0 == InputName.Inventory && !GameState.inCursorMenu && HeraldChatController.SuppressInventoryTabFast)
+            if (HeraldChatController.IsRmbConsumedThisFrame())
+            {
+                switch (__0)
+                {
+                    case InputName.PickUp:
+                    case InputName.Activate:
+                    case InputName.Throw:
+                    case InputName.RotateH:
+                    case InputName.RotateV:
+                    case InputName.ScrollUp:
+                    case InputName.ScrollDown:
+                    case InputName.Inventory:
+                    case InputName.CameraMode:
+                    case InputName.Hint:
+                        __result = false;
+                        return false;
+                }
+            }
+            if (__0 == InputName.Inventory && HeraldChatController.Active?.IsReadingInputActive == true &&
+                (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Tab) || UnityEngine.Input.GetKeyUp(UnityEngine.KeyCode.Tab)))
+            {
+                __result = false;
+                return false;
+            }
+            return true;
+        }
+
+        private static bool PreGameInputScrollAxis(ref float __result)
+        {
+            if (HeraldChatController.SuppressGameplayFast)
+            {
+                __result = 0f;
+                return false;
+            }
+            return true;
+        }
+
+        private static bool PreMouseButtonPointerLateUpdate()
+        {
+            if (HeraldChatController.SuppressGameplayFast)
+                return false;
+            return true;
+        }
+
+        private static bool PreGoPointerButtonDown(ref bool __result)
+        {
+            if (HeraldChatController.SuppressGameplayFast || HeraldChatController.IsRmbConsumedThisFrame())
             {
                 __result = false;
                 return false;
@@ -178,8 +232,19 @@ namespace SailwindHeraldChat.Client
 
         private static bool PreInventoryHotkeysUpdate()
         {
-            if (HeraldChatController.IsComposingFast) return false;
+            if (HeraldChatController.SuppressGameplayFast) return false;
             return true;
+        }
+
+        private static void PostGoPointerAltButtonDown(GoPointer __instance, ref bool __result)
+        {
+            if (!__result) return;
+            try
+            {
+                if (HeraldChatController.Active?.TryHandleDeskAltActivate(__instance) == true)
+                    __result = false;
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] Desk scroll close: " + e.Message); }
         }
 
         private static bool PreStartMenuLateUpdate()
@@ -189,7 +254,8 @@ namespace SailwindHeraldChat.Client
                 if ((UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Escape) ||
                      UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.F10) ||
                      UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.JoystickButton6)) &&
-                    (HeraldChatController.IsComposingFast || HeraldChatController.IsEscapeConsumedThisFrame()))
+                    (HeraldChatController.IsComposingFast ||
+                     HeraldChatController.IsEscapeConsumedThisFrame()))
                 {
                     return false;
                 }

@@ -352,7 +352,10 @@ namespace SailwindHeraldChat.Core
                     channel = ChatChannel.Global;
 
                 if (channel == ChatChannel.Crew && (!IsCrewChannelAllowedLocked() || senderCrewId == Guid.Empty))
-                    channel = ChatChannel.Global;
+                {
+                    rejectNotice = "Crew channel is unavailable. Choose a different channel to send publicly.";
+                    return false;
+                }
 
                 if (strict && channel == ChatChannel.Global && !hasTotem)
                     channel = ChatChannel.Region;

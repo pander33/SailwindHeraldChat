@@ -32,6 +32,7 @@ namespace SailwindHeraldChat
         private ConfigEntry<bool> _cfgSoundAlerts;
         private ConfigEntry<bool> _cfgToastHints;
         private ConfigEntry<bool> _cfgSoloScrollNotes;
+        private ConfigEntry<KeyCode> _cfgPointerToggleKey;
 
         private void Awake()
         {
@@ -44,6 +45,8 @@ namespace SailwindHeraldChat
                 "Show brief Sailwind/co-op toast notifications for Herald controls and new dispatches.");
             _cfgSoloScrollNotes = Config.Bind("Herald", "AllowSoloScrollNotes", true,
                 "Allow opening a scroll in Herald mode for local session notes when playing Solo.");
+            _cfgPointerToggleKey = Config.Bind("Herald", "PointerToggleKey", KeyCode.F5,
+                "Toggle mouse tabs while a native Herald scroll is open on desktop. Set None to disable.");
 
             if (CoopModBridge.IsCoopLoaded)
             {
@@ -60,6 +63,7 @@ namespace SailwindHeraldChat
                 EnableSoundAlerts = () => _cfgSoundAlerts == null || _cfgSoundAlerts.Value,
                 EnableToastHints = () => _cfgToastHints == null || _cfgToastHints.Value,
                 AllowSoloScrollNotes = () => _cfgSoloScrollNotes == null || _cfgSoloScrollNotes.Value,
+                TogglePointerKey = () => _cfgPointerToggleKey?.Value ?? KeyCode.F5,
             };
 
             _harmony = new Harmony(HeraldProtocol.ModGuid);
@@ -95,6 +99,8 @@ namespace SailwindHeraldChat
             }
         }
 
+        internal void OnRunnerFocusLost() => _controller?.HandleLostFocus();
+
         private void OnDestroy()
         {
             if (_controller != null)
@@ -124,6 +130,11 @@ namespace SailwindHeraldChat
         public void Init(HeraldChatPlugin owner)
         {
             _owner = owner;
+        }
+
+        private void OnApplicationFocus(bool focused)
+        {
+            if (!focused && _owner != null) _owner.OnRunnerFocusLost();
         }
 
         private void Update()
