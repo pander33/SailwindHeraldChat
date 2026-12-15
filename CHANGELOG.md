@@ -6,8 +6,8 @@ All notable changes to **SailwindHeraldChat** will be documented in this file.
 
 ### Added
 - Standalone BepInEx client mod (`SailwindHeraldChat.dll`, net46) decoupled via `CoopModBridge` with zero compile-time reference to `SailwindCoop.dll`.
-- Native diegetic 3D parchment chat rendered directly on vanilla `ShipItemScroll` pages (held in hand or placed on a desk), restoring the original page when closed, with pulsing unread wax seal indicator, mouse-wheel / Page Up / Page Down pagination, per-channel unread counts and drafts, and optional ink-set / totem item policies.
-- Desktop cursor mode (`F5`) for clicking channel tabs while keeping full keyboard controls (including `Tab` and `Shift+Tab` crew/world toggle).
+- Native diegetic 3D parchment chat rendered directly on vanilla `ShipItemScroll` pages (held in hand or placed on a desk), restoring the original page and material properties when closed, with aged PBR-matte parchment texture, compass rose watermark, ornate broadsheet frame, pulsing unread wax seal indicator, mouse-wheel / Page Up / Page Down pagination, custom sepia scrollbar, consecutive message grouping, deterministic maritime ink author colors, Harbormaster announcement banners, per-channel unread counts and drafts, and optional ink-set / totem item policies.
+- Desktop cursor mode (`F5`) for clicking channel tabs, the composer input field, the wax-seal `Enter` button, and the `New dispatches` jump pill while keeping full keyboard controls (including `Tab` and `Shift+Tab` crew/world toggle).
 - Multi-language typing support including Cyrillic and CJK input methods (IME) with installed system font fallback and `Ctrl+V` paste.
 - Co-op input isolation via `CoopModBridge` v2 input capture (`SetInputCapture` / `GetExternalUiBlocks`, zero Harmony hooks on `SailwindCoop`) with automatic v1 soft-reflection fallback on older `SailwindCoop` versions, plus `GameInput` / `InventoryHotkeys` / `StartMenu` guards.
 - Multi-topology support: Dedicated Server with `HeraldChatServerPlugin`, Legacy P2P Host & Guest (`HeraldChatEngine`), Peer-Mesh fallback (EmbeddedBubble / stock Dedicated Server), and Solo local notes.

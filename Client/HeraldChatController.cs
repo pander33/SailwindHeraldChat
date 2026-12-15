@@ -1239,17 +1239,7 @@ namespace SailwindHeraldChat.Client
                 else if ((Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) &&
                          _overlayEnterConsumedFrame != Time.frameCount && CanStartComposing())
                 {
-                    ProbeNearbyItems();
-                    if (!_model.ChatEnabled)
-                        _model.SetNotice("Herald disabled by server.", now, 4f);
-                    else if (_model.RequireInkSet && !_hasInkNearby)
-                        _model.SetNotice("Keep an Ink Set nearby to write.", now, 4f);
-                    else
-                    {
-                        _overlayEnterConsumedFrame = Time.frameCount;
-                        _parchmentUi.FocusInput();
-                    }
-                    _parchmentUiDirty = true;
+                    TryBeginComposing(now);
                 }
             }
 
@@ -1314,8 +1304,43 @@ namespace SailwindHeraldChat.Client
             if (!click && Mathf.Abs(wheel) <= 0.001f) return;
             Camera camera = CoopRuntimeInterop.PickRenderCamera();
             if (!_nativePage.TryPointerUv(camera, Input.mousePosition, out Vector2 uv)) return;
-            if (click) _parchmentUi.TryClickTab(uv);
+            if (click)
+            {
+                HeraldPageClickAction hit = _parchmentUi.TryClickPage(uv);
+                if (hit == HeraldPageClickAction.Composer)
+                {
+                    if (IsComposing)
+                        _parchmentUi.FocusInput();
+                    else if (CanStartComposing())
+                        TryBeginComposing(Time.unscaledTime);
+                }
+                else if (hit == HeraldPageClickAction.SendSeal)
+                {
+                    string draft = _parchmentUi.CurrentDraft;
+                    if (!string.IsNullOrWhiteSpace(draft))
+                        OnOverlaySubmitRequested(draft);
+                    else if (IsComposing)
+                        OnOverlaySubmitRequested("");
+                    else if (CanStartComposing())
+                        TryBeginComposing(Time.unscaledTime);
+                }
+            }
             if (Mathf.Abs(wheel) > 0.001f) TryHandleScrollWheel(active, wheel);
+        }
+
+        private void TryBeginComposing(float now)
+        {
+            ProbeNearbyItems();
+            if (!_model.ChatEnabled)
+                _model.SetNotice("Herald disabled by server.", now, 4f);
+            else if (_model.RequireInkSet && !_hasInkNearby)
+                _model.SetNotice("Keep an Ink Set nearby to write.", now, 4f);
+            else
+            {
+                _overlayEnterConsumedFrame = Time.frameCount;
+                _parchmentUi.FocusInput();
+            }
+            _parchmentUiDirty = true;
         }
 
         private void AcquirePointerMode()
@@ -1454,11 +1479,17 @@ namespace SailwindHeraldChat.Client
             }
 
             _draftsByTab.TryGetValue(_activeUiTab, out string savedDraft);
+            uint localSenderNetId = _localNetId != 0u ? _localNetId : 1u;
+            string localSenderName = ResolvePeerDisplayName(localSenderNetId);
+            int currentGameDay = Math.Max(0, GameState.day);
 
             var state = new HeraldParchmentViewState
             {
                 ActiveTab = _activeUiTab,
                 LocalRegion = localRegion,
+                LocalSenderNetId = localSenderNetId,
+                LocalSenderName = localSenderName,
+                CurrentGameDay = currentGameDay,
                 StatusSubtitle = BuildSubtitleForTab(_activeUiTab, localRegion),
                 ChannelPromptLabel = promptLabel,
                 NoticeText = hasNotice ? _model.NoticeText : "",
@@ -1501,7 +1532,7 @@ namespace SailwindHeraldChat.Client
             _overlayTabConsumedFrame = Time.frameCount;
             if (_activeUiTab == tab || (tab == HeraldUiTab.Letters && !_model.AllowCrewChannel)) return;
             SaveCurrentTabDraft();
-            bool wasFocused = _parchmentUi.IsInputFocused;
+            bool wasFocused = _parchmentUi.IsInputFocused || _lastOverlayInputFocused;
             _activeUiTab = tab;
             MarkVisibleChannelRead();
             _draftsByTab.TryGetValue(tab, out string nextDraft);

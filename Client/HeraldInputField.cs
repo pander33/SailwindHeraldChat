@@ -106,13 +106,13 @@ namespace SailwindHeraldChat.Client
             }
         }
 
-        public void FocusAtEnd()
+        public void FocusAtEnd(bool deferToLateUpdate = false)
         {
             _activatedFrame = Time.frameCount;
             _newlineConsumedFrame = Time.frameCount;
             _moveCaretToEndOnFocus = true;
 
-            if (!IsEventSystemReadyForActivation())
+            if (deferToLateUpdate || !IsEventSystemReadyForActivation())
             {
                 _pendingFocusAtEnd = true;
                 return;

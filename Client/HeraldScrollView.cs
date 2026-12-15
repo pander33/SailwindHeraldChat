@@ -234,6 +234,18 @@ namespace SailwindHeraldChat.Client
         private bool _wasEnabled;
         private bool _wasUp;
         private bool _wasDown;
+        private bool _hasOrigGloss;
+        private float _origGloss;
+        private bool _hasOrigSmooth;
+        private float _origSmooth;
+        private bool _hasOrigMetallic;
+        private float _origMetallic;
+        private bool _hasOrigSpecHighlights;
+        private float _origSpecHighlights;
+        private bool _wasSpecOffKeyword;
+        private bool _hasOrigGlossyReflections;
+        private float _origGlossyReflections;
+        private bool _wasReflOffKeyword;
 
         public bool IsBoundTo(ShipItemScroll scroll) => scroll != null && _scroll == scroll && _renderer != null;
 
@@ -270,7 +282,78 @@ namespace SailwindHeraldChat.Client
             if (desk) filter.sharedMesh = openMesh;
             page.enabled = true;
             material.mainTexture = renderedTexture;
+            ApplyMattePaperOverrides(material);
             return true;
+        }
+
+        private void ApplyMattePaperOverrides(Material material)
+        {
+            _hasOrigGloss = material.HasProperty("_Glossiness");
+            if (_hasOrigGloss)
+            {
+                _origGloss = material.GetFloat("_Glossiness");
+                material.SetFloat("_Glossiness", 0f);
+            }
+
+            _hasOrigSmooth = material.HasProperty("_Smoothness");
+            if (_hasOrigSmooth)
+            {
+                _origSmooth = material.GetFloat("_Smoothness");
+                material.SetFloat("_Smoothness", 0f);
+            }
+
+            _hasOrigMetallic = material.HasProperty("_Metallic");
+            if (_hasOrigMetallic)
+            {
+                _origMetallic = material.GetFloat("_Metallic");
+                material.SetFloat("_Metallic", 0f);
+            }
+
+            _hasOrigSpecHighlights = material.HasProperty("_SpecularHighlights");
+            if (_hasOrigSpecHighlights)
+            {
+                _origSpecHighlights = material.GetFloat("_SpecularHighlights");
+                _wasSpecOffKeyword = material.IsKeywordEnabled("_SPECULARHIGHLIGHTS_OFF");
+                material.SetFloat("_SpecularHighlights", 0f);
+                material.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            }
+
+            _hasOrigGlossyReflections = material.HasProperty("_GlossyReflections");
+            if (_hasOrigGlossyReflections)
+            {
+                _origGlossyReflections = material.GetFloat("_GlossyReflections");
+                _wasReflOffKeyword = material.IsKeywordEnabled("_GLOSSYREFLECTIONS_OFF");
+                material.SetFloat("_GlossyReflections", 0f);
+                material.EnableKeyword("_GLOSSYREFLECTIONS_OFF");
+            }
+        }
+
+        private void RestoreMattePaperOverrides(Material material)
+        {
+            if (material == null) return;
+            if (_hasOrigGloss && material.HasProperty("_Glossiness"))
+                material.SetFloat("_Glossiness", _origGloss);
+            if (_hasOrigSmooth && material.HasProperty("_Smoothness"))
+                material.SetFloat("_Smoothness", _origSmooth);
+            if (_hasOrigMetallic && material.HasProperty("_Metallic"))
+                material.SetFloat("_Metallic", _origMetallic);
+            if (_hasOrigSpecHighlights && material.HasProperty("_SpecularHighlights"))
+            {
+                material.SetFloat("_SpecularHighlights", _origSpecHighlights);
+                if (_wasSpecOffKeyword) material.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+                else material.DisableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            }
+            if (_hasOrigGlossyReflections && material.HasProperty("_GlossyReflections"))
+            {
+                material.SetFloat("_GlossyReflections", _origGlossyReflections);
+                if (_wasReflOffKeyword) material.EnableKeyword("_GLOSSYREFLECTIONS_OFF");
+                else material.DisableKeyword("_GLOSSYREFLECTIONS_OFF");
+            }
+            _hasOrigGloss = false;
+            _hasOrigSmooth = false;
+            _hasOrigMetallic = false;
+            _hasOrigSpecHighlights = false;
+            _hasOrigGlossyReflections = false;
         }
 
         private bool TryGetPageQuad(out Transform page, out Bounds bounds)
@@ -354,7 +437,10 @@ namespace SailwindHeraldChat.Client
         public void Restore(bool vanillaTransition = false)
         {
             if (_material != null && _material.mainTexture == _renderedTexture)
+            {
                 _material.mainTexture = _originalTexture;
+                RestoreMattePaperOverrides(_material);
+            }
 
             // OnPickup/OnDrop may already have restored vanilla mesh/visibility and arrows.
             // Only restore our snapshot when the item is still in the same held/desk state.
