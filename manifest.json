@@ -1,6 +1,6 @@
 {
   "name": "SailwindHeraldChat",
-  "version_number": "1.0.0",
+  "version_number": "0.1.0",
   "website_url": "https://github.com/pander33/SailwindHeraldChat",
   "description": "Diegetic 3D Herald scroll chat mod for Sailwind and SailwindCoop, with optional Dedicated Server plugin support.",
   "dependencies": [

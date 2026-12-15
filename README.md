@@ -1,85 +1,166 @@
-# Sailwind Herald Chat
+<p align="center">
+  <img src="icon.png" alt="Sailwind Herald Chat" width="112" />
+</p>
 
-Read and send messages on a scroll in Sailwind. Hold it in your hand or set it on your desk. The words appear on the parchment itself, and a red wax seal on a nearby scroll signals unread messages.
+<h1 align="center">📜 Sailwind Herald Chat</h1>
 
-**Already installed?** Hold a purchased scroll and **right-click** it. Press **Enter**, type a message, then press **Enter** again to send it.
+<p align="center">
+  <strong>Immersion-first parchment chat for Sailwind — read and send messages right on an in-game scroll.</strong>
+</p>
 
-## Install
+<p align="center">
+  <a href="https://github.com/pander33/SailwindHeraldChat/releases/latest"><img src="https://img.shields.io/github/v/release/pander33/SailwindHeraldChat?label=version&color=blue" alt="Version" /></a>
+  <a href="https://store.steampowered.com/app/1764530/"><img src="https://img.shields.io/badge/game-Sailwind-1b2838?logo=steam&logoColor=white" alt="Sailwind" /></a>
+  <a href="https://github.com/BepInEx/BepInEx/releases"><img src="https://img.shields.io/badge/BepInEx-5.x-orange" alt="BepInEx 5.x" /></a>
+  <a href="https://github.com/pander33/SailwindCoop"><img src="https://img.shields.io/badge/SailwindCoop-optional-2ea44f" alt="SailwindCoop Optional" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License" /></a>
+</p>
 
-1. Close Sailwind. You need **BepInEx 5** and, for multiplayer, **SailwindCoop**. You can try Herald on your own without SailwindCoop.
-2. Get the client ZIP (`SailwindHeraldChat-<version>.zip`) from your host or check [Releases](https://github.com/pander33/SailwindHeraldChat/releases) for a build. Skip **Source code** and **ServerPlugin**.
-3. In Steam, right-click **Sailwind** and choose **Manage > Browse local files**. Copy the ZIP's `BepInEx` folder into the game folder, next to `Sailwind.exe`. Merge it with the existing folder. If you're updating, replace the old DLL rather than keeping two copies.
-4. Check that the file is here, then launch the game:
+---
 
-   `Sailwind/BepInEx/plugins/SailwindHeraldChat/SailwindHeraldChat.dll`
+**Sailwind Herald Chat** replaces immersion-breaking chat windows with something that belongs on a wooden deck: a real **parchment scroll**. Hold a scroll in your hand or leave it on your cabin desk — messages appear directly on the parchment itself, and a **red wax seal** appears on a nearby scroll whenever you have unread messages.
 
-**Hosting from the game?** The host and everyone who wants to chat use the same client ZIP. No extra server files are needed.
+Use it to stay in touch across the seas with **SailwindCoop**, or try it **solo** as a quick in-game voyage notebook.
 
-**Running a dedicated server?** Players still need the client. The optional server plugin adds saved history, crew chat and server rules. See the server setup below.
+---
 
-## Send your first message
+## ✨ Features
 
-1. Buy a scroll, pick it up and **right-click** to open Herald. At a desk, hold a purchased **Ink Set** and click the scroll to start writing.
-2. Choose who should see your message. Press **Tab** to change channels, or press **F5** on desktop and click a tab on the scroll.
-3. Press **Enter** if you're not already typing. Check the destination above the writing area, type your message and press **Enter** to send.
+- 📜 **No Floating Chat Boxes** — Messages render directly on the scroll's own page. Close Herald and your scroll goes right back to normal.
+- 🔴 **Unread Wax Seal & Alerts** — A pulsing red wax seal marks unread messages on nearby scrolls, paired with optional parchment rustle sounds and brief notifications.
+- 🌍 **World, Region & Crew Channels** — Broadcast across the whole sea, hail nearby sailors in your archipelago, or message your crew privately.
+- 🪶 **Hand or Desk Writing** — Right-click a scroll in your hand, or hold a purchased **Ink Set** and click a scroll resting on your desk.
+- 🌐 **Write in Your Language** — Full support for English, Cyrillic, Chinese, Japanese, and Korean (including system IME and copy-paste).
+- 📓 **Works Solo Too** — Sailing alone? Any purchased scroll works as a temporary scratchpad for the current session.
+- 🤝 **Friend-Friendly Multiplayer** — Works in P2P co-op and on dedicated servers. Friends who don't have Herald installed can still play with you without any issues.
 
-| Channel | Who can read it? |
+---
+
+## ⚡ Quick Start
+
+Already installed? Jump straight in:
+
+1. Buy a **scroll** in-game and hold it in your hand.
+2. **Right-click** the scroll to open Herald.
+3. Press <kbd>Enter</kbd>, type your message, and press <kbd>Enter</kbd> again to send.
+
+---
+
+## 📦 Installation
+
+> **Requirements:** [BepInEx 5](https://github.com/BepInEx/BepInEx/releases) (required) and [SailwindCoop](https://github.com/pander33/SailwindCoop) (optional — needed only for multiplayer).
+
+1. **Close Sailwind.**
+2. Download the client ZIP (`SailwindHeraldChat-<version>.zip`) from [Releases](https://github.com/pander33/SailwindHeraldChat/releases) (or get it from your host).
+   - *Skip **Source code** and **ServerPlugin** — those are not for players.*
+3. In Steam, right-click **Sailwind** → **Manage** → **Browse local files**.
+4. Open the ZIP and copy its `BepInEx` folder into your Sailwind folder (next to `Sailwind.exe`), merging folders when asked.
+   - *Updating? Replace the old DLL rather than keeping two copies.*
+5. Make sure this file exists, then launch the game:
+   ```text
+   Sailwind/BepInEx/plugins/SailwindHeraldChat/SailwindHeraldChat.dll
+   ```
+
+- ⛵ **Hosting a co-op game from Sailwind?** The host and every player who wants to chat install the same client ZIP. No extra server files are needed.
+- 🖥️ **Playing on a dedicated server?** Players still only need the client ZIP. Server admins can optionally add the server plugin for saved history, crew chat, and item rules (see the dedicated server section below).
+
+---
+
+## ✉️ How to Chat
+
+1. **Open a scroll:** Buy a scroll, pick it up, and **right-click** it. If the scroll is on a desk, hold a purchased **Ink Set** and click the scroll to start writing right away.
+2. **Pick a channel:** Press <kbd>Tab</kbd> to switch channels, or press <kbd>F5</kbd> on desktop to show your mouse cursor and click a tab on the scroll.
+3. **Write and send:** Press <kbd>Enter</kbd> if you aren't already typing, check the destination shown above the writing area, type your message, and press <kbd>Enter</kbd> to send.
+
+### 📡 Chat Channels
+
+| Channel | Who Can Read It |
 | --- | --- |
-| **World** | Everyone using Herald in your session. Server announcements appear here too. |
-| **Region** | Sailors in your archipelago or within 25 km of you. |
-| **Crew** | Your crew, when the server enables the channel. Server admins can still review saved messages. |
+| 🌍 **World** | Everyone using Herald in your session. Server announcements appear here too. |
+| 🧭 **Region** | Sailors in your archipelago or within **25 km** of you. |
+| ⚓ **Crew** | Your crew only, when enabled by the server. *(Server admins can still review saved messages.)* |
 
-Some servers require an **Ink Set** nearby to write. On those servers, a **World** message goes to **Region** unless you also have a working **Totem** nearby.
+> 💡 **Roleplay / Strict Item Servers:** Some dedicated servers require an **Ink Set** nearby to write. On those servers, a **World** message is sent to **Region** instead unless you also have a working **Totem** nearby.
 
-**Playing solo?** The scroll works as a temporary notebook. Your notes disappear when you leave the session.
+> 📓 **Playing Solo?** Your scroll acts as a temporary notebook. Notes are cleared when you leave the session.
 
-## Controls
+---
 
-| To do this | Use |
+## 🎮 Controls
+
+| Action | Key / Input |
 | --- | --- |
-| Show the cursor and click a tab | **F5** while reading on desktop. Press **F5** again, or **Esc** while reading, to look around. In VR, use the keyboard shortcuts instead. |
-| Change channels | **Tab** while reading or writing. **Shift+Tab** while reading switches between Crew and World when Crew is available. |
-| Read older or newer messages | **Page Up / Page Down** or the mouse wheel over the scroll. |
-| Start writing / send | **Enter** |
-| Add a line to your draft / paste | **Shift+Enter** / **Ctrl+V** |
-| Stop writing without sending | **Esc**. Each tab keeps its own draft. |
-| Close the scroll | With the cursor off, press **Esc** while reading or right-click the scroll. Walking more than 3.2 m away closes a desk scroll. |
+| 📖 Open / close a held scroll | **Right-click** the scroll |
+| 🪶 Write on a desk scroll | Hold a purchased **Ink Set** and **click** the scroll |
+| 🖱️ Show cursor & click tabs *(desktop)* | <kbd>F5</kbd> while reading (press <kbd>F5</kbd> or <kbd>Esc</kbd> to look around again; in VR, use keyboard shortcuts) |
+| 🔀 Switch channels | <kbd>Tab</kbd> while reading or writing (<kbd>Shift</kbd>+<kbd>Tab</kbd> toggles **Crew** / **World** when Crew is available) |
+| 📜 Scroll older / newer messages | <kbd>Page Up</kbd> / <kbd>Page Down</kbd> or **Mouse Wheel** over the scroll |
+| ✏️ Start typing / send message | <kbd>Enter</kbd> |
+| ↩️ New line / paste text | <kbd>Shift</kbd>+<kbd>Enter</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd> |
+| ❌ Stop typing without sending | <kbd>Esc</kbd> *(each channel keeps its own draft)* |
+| 🚪 Close the scroll | With cursor off, press <kbd>Esc</kbd> or **right-click** the scroll *(walking more than 3.2 m away automatically closes a desk scroll)* |
 
-## Writing in another language
+---
 
-The controls and labels are in English. For Cyrillic, switch to your usual keyboard layout. For Chinese, Japanese or Korean, use your system's input method (IME). If a list of characters is open, confirm your choice first, then press **Enter** to send.
+## 🌐 Writing in Other Languages
 
-If you see squares instead of letters, check that your system has fonts for that language and restart Sailwind. Herald uses installed fonts such as Microsoft YaHei, Yu Gothic, Malgun Gothic and Noto Sans CJK. You can also paste text with **Ctrl+V**.
+Scroll buttons and labels are in English, while messages support multiple scripts:
 
-## Troubleshooting
+- **Cyrillic:** Switch to your normal keyboard layout and type as usual.
+- **Chinese, Japanese & Korean (CJK):** Use your system's input method (IME). When a candidate list is open, confirm your character selection first, then press <kbd>Enter</kbd> to send.
+- **Missing characters (squares)?** Make sure your system has fonts installed for that language (Herald uses installed fonts such as *Microsoft YaHei*, *Yu Gothic*, *Malgun Gothic*, and *Noto Sans CJK*) and restart Sailwind. You can also paste text anytime with <kbd>Ctrl</kbd>+<kbd>V</kbd>.
 
-- **Right-click does nothing.** Check that the scroll has been purchased and that you're holding it. Look for `[HeraldChat] Initialized` in `BepInEx/LogOutput.log`. If it's missing, check the DLL path above.
-- **Nobody sees my messages.** Check that you're in the same co-op session and channel, and that both players have Herald installed. Try **World** with the required items nearby.
-- **Crew is unavailable.** Check your crew membership and ask the host whether the dedicated server plugin and crew chat are enabled.
-- **The cursor moves instead of the camera.** Press **F5** (or your configured cursor key) to leave cursor mode.
-- **The cursor key opens another menu or does nothing.** Check `PointerToggleKey` in the settings below. If you have an older or custom binding, set it to **F5** or another key that Sailwind and your other mods do not use.
+---
+
+## 🛠️ Troubleshooting
+
+- **Right-click on a scroll does nothing**
+  Make sure the scroll is **purchased** (not a shop display item) and you are holding it. Check `BepInEx/LogOutput.log` for `[HeraldChat] Initialized` — if it's missing, double-check the DLL path in [Installation](#-installation).
+- **Nobody sees my messages**
+  Verify that you're in the same co-op session and channel, and that both players have Herald installed. If playing on a strict-item server, make sure you have the required items (**Ink Set** / **Totem**) nearby.
+- **The Crew tab is unavailable**
+  Make sure you belong to a crew and check with the host whether the dedicated server plugin and crew chat are enabled.
+- **My mouse moves a cursor instead of turning the camera**
+  Press <kbd>F5</kbd> (or your configured cursor key) to exit cursor mode.
+- **<kbd>F5</kbd> opens another mod's menu or does nothing**
+  Change `PointerToggleKey` in the config file below to another key that Sailwind and your other mods don't use.
+
+---
+
+## ⚙️ Advanced & Server Setup
 
 <details>
-<summary>Change the cursor key, sounds, hints or solo notes</summary>
+<summary><strong>🔧 Client Settings (cursor key, sounds, notifications, solo notes)</strong></summary>
 
-After the first launch, close the game and open `BepInEx/config/com.pander33.sailwind.heraldchat.cfg`. Under `[Herald]`, change `PointerToggleKey = F5` to another key, or set it to `None` to disable the cursor shortcut. To turn off any of these options, change `true` to `false`:
+After launching Sailwind once with the mod installed, close the game and open:
 
-- `EnableSoundAlerts`: incoming message sounds.
-- `EnableToastHints`: brief control hints and new message notifications.
-- `AllowSoloScrollNotes`: temporary notes when playing alone.
+```text
+BepInEx/config/com.pander33.sailwind.heraldchat.cfg
+```
 
-Save the file and restart the game. Herald ignores the old `UseParchmentOverlay` setting. Messages always appear on the scroll itself.
+Under `[Herald]`, you can change `PointerToggleKey = F5` to any other key (or `None` to disable the cursor shortcut), and toggle these options between `true` and `false`:
+
+- `EnableSoundAlerts` — play parchment rustle sounds for incoming messages.
+- `EnableToastHints` — show brief control hints and new-message notifications.
+- `AllowSoloScrollNotes` — allow using scrolls as temporary notes in solo play.
+
+Save the file and restart Sailwind. *(The legacy `UseParchmentOverlay` setting is ignored — messages always appear directly on the scroll.)*
 
 </details>
 
 <details>
-<summary>Dedicated server setup and admin commands</summary>
+<summary><strong>🖥️ Dedicated Server Setup & Admin Commands</strong></summary>
 
-Stop WorldServer and extract `SailwindHeraldChat-ServerPlugin-<version>.zip` into the server folder. The file should be at `server_plugins/SailwindHeraldChat.ServerPlugin.dll`, not in BepInEx. Restart WorldServer and enter `chat status` in its console.
+1. Stop `WorldServer` and extract `SailwindHeraldChat-ServerPlugin-<version>.zip` into the server folder so the DLL sits at:
+   ```text
+   server_plugins/SailwindHeraldChat.ServerPlugin.dll
+   ```
+   *(Do not place this file inside `BepInEx`.)*
+2. Start `WorldServer` and run `chat status` in the server console.
 
-The server log shows the plugin's data folder after `[HeraldChat] Initialized dataDir=`. It contains `herald_chat.config.json`, `herald_chat.status.json` and, when history is saved, `chat_history.jsonl`. Chat history can include Crew messages. Restrict access to this folder and its backups.
+The server log prints the plugin's data folder after `[HeraldChat] Initialized dataDir=`. That folder stores `herald_chat.config.json`, `herald_chat.status.json`, and (when history is enabled) `chat_history.jsonl`. Since history can contain **Crew** messages, restrict access to this folder and its backups.
 
-Default settings:
+**Default `herald_chat.config.json`:**
 
 ```json
 {
@@ -96,34 +177,38 @@ Default settings:
 }
 ```
 
-- `chatPolicy`: use `relaxed` for scroll-only chat or `strict_items` to require ink for writing and a working totem for World range. Keep `strictVerifyServerItems` enabled to check item claims against the server's world data. Set the prefab lists to restrict accepted items to specific game IDs.
-- `crewMode`: `auto` follows the world's crew setup. Use `single_crew` to disable the tab or `multi_crew` to enable it for crew members.
-- `chatHistorySize`: keep up to 200 messages. Setting this to 0 clears stored history and stops saving new messages.
-- `chatMaxLength` and `chatRateLimitPer10s`: by default, up to 240 characters per message and five messages per player every ten seconds.
+- `chatPolicy`: `relaxed` for scroll-only chat, or `strict_items` to require an ink set to write and a working totem for World range. Keep `strictVerifyServerItems` enabled to verify item claims against server world data; set the prefab index arrays to restrict accepted items to specific game IDs.
+- `crewMode`: `auto` follows the world's crew configuration; `single_crew` disables the Crew tab; `multi_crew` enables it for crew members.
+- `chatHistorySize`: stores up to `200` messages. Setting it to `0` clears stored history and stops saving new messages.
+- `chatMaxLength` & `chatRateLimitPer10s`: defaults to `240` characters per message and `5` messages per player every `10` seconds.
 
-| Console command | Result |
+**Console commands** *(you can also use `herald` in place of `chat`)*:
+
+| Console Command | Result |
 | --- | --- |
-| `say <text>` | Broadcast a Harbormaster announcement. |
-| `chat status` | Check the current policy, crew mode and history count. |
-| `chat history [n]` | Show the last 1 to 50 messages (default: 10). |
-| `chat reload` | Apply configuration changes without restarting. |
+| `say <text>` | Broadcast a Harbormaster announcement to World chat. |
+| `chat status` | Show current policy, crew mode, and stored history count. |
+| `chat history [n]` | Print the last 1–50 messages (default: 10). |
+| `chat reload` | Reload configuration changes without restarting. |
 | `chat clear` | Delete stored chat history and refresh connected clients. |
-
-You can use `herald` instead of `chat` in these commands.
 
 </details>
 
 <details>
-<summary>Building from source</summary>
+<summary><strong>🛠️ Building from Source</strong></summary>
 
-For Windows development, use the .NET 10 SDK, .NET Framework 4.6 reference assemblies (restored via NuGet), a local Sailwind installation with BepInEx, and a compatible `SailwindCoop.Server.dll`. From the repository root in PowerShell, run:
+On Windows, you need the **.NET 10 SDK**, **.NET Framework 4.6** reference assemblies (restored via NuGet), a local Sailwind installation with BepInEx, and a compatible `SailwindCoop.Server.dll`. From the repository root in PowerShell, run:
 
 ```powershell
 .\Tools\verify-all.ps1
 ```
 
-For a nonstandard layout, pass `-SailwindDir "C:\Games\Sailwind"` and `-SailwindCoopServerDll "C:\Server\SailwindCoop.Server.dll"` with your own paths. The script builds both ZIPs in `dist/`, runs offline client and server smoke checks and checks the Git diff. It does not install the mod or test the live game.
+For custom paths, pass `-SailwindDir "C:\Games\Sailwind"` and `-SailwindCoopServerDll "C:\Server\SailwindCoop.Server.dll"`. The script builds both release ZIPs into `dist/`, runs offline client and server smoke checks, and checks the Git diff. It does not install the mod or launch the game.
 
 </details>
 
-[MIT license](LICENSE)
+---
+
+<p align="center">
+  Released under the <a href="LICENSE">MIT License</a>.
+</p>

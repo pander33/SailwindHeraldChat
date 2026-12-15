@@ -55,7 +55,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
     public int TargetServerPluginApiVersion => 3;
     public string PluginGuid => HeraldProtocol.ModGuid;
     public string DisplayName => "Sailwind Herald Chat Server Plugin";
-    public string Version => "1.0.0";
+    public string Version => "0.1.0";
 
     public void Initialize(ISailwindServerContext context)
     {

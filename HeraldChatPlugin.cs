@@ -18,7 +18,7 @@ namespace SailwindHeraldChat
     [BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class HeraldChatPlugin : BaseUnityPlugin
     {
-        public const string ModVersion = "1.0.0";
+        public const string ModVersion = "0.1.0";
 
         internal static ManualLogSource Log { get; private set; }
         internal static HeraldChatPlugin Instance { get; private set; }
