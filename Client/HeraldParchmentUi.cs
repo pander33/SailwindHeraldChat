@@ -67,31 +67,32 @@ namespace SailwindHeraldChat.Client
         private const int MaxMessagesPerGroup = 6;
         private const float MaxGroupGapGameHours = 0.50f;
 
-        // PBR-calibrated matte parchment & deep sepia ink palette (avoids HDR bloom in direct sun)
-        private static readonly Color ParchmentDayTint = new Color(0.76f, 0.69f, 0.56f, 1f);
-        private static readonly Color InkDark = new Color(0.025f, 0.016f, 0.010f, 1f);
-        private static readonly Color InkTitle = new Color(0.085f, 0.042f, 0.018f, 1f);
-        private static readonly Color InkMuted = new Color(0.18f, 0.11f, 0.06f, 1f);
-        private static readonly Color InkDivider = new Color(0.28f, 0.18f, 0.10f, 0.64f);
-        private static readonly Color InkRuleStrong = new Color(0.16f, 0.095f, 0.050f, 0.85f);
+        // Transparent sepia clear color so Herald ink renders directly onto Sailwind's native 3D parchment
+        // (matching vanilla scroll pages: zero opaque white sheet, zero sunlight glare/bloom, zero seam).
+        private static readonly Color TransparentInkClear = new Color(0.14f, 0.08f, 0.04f, 0f);
+        private static readonly Color InkDark = new Color(0.03f, 0.02f, 0.01f, 1f);
+        private static readonly Color InkTitle = new Color(0.08f, 0.04f, 0.018f, 1f);
+        private static readonly Color InkMuted = new Color(0.17f, 0.10f, 0.05f, 1f);
+        private static readonly Color InkDivider = new Color(0.24f, 0.15f, 0.08f, 0.78f);
+        private static readonly Color InkRuleStrong = new Color(0.15f, 0.09f, 0.045f, 0.92f);
         private static readonly Color InkNotice = new Color(0.54f, 0.09f, 0.06f, 1f);
         private static readonly Color InkSystem = new Color(0.48f, 0.09f, 0.05f, 1f);
         private static readonly Color InkCrew = new Color(0.06f, 0.17f, 0.36f, 1f);
-        private static readonly Color CreamInk = new Color(0.95f, 0.90f, 0.79f, 1f);
-        private static readonly Color SelectionTint = new Color(0.58f, 0.38f, 0.14f, 0.38f);
+        private static readonly Color CreamInk = new Color(0.86f, 0.80f, 0.69f, 1f);
+        private static readonly Color SelectionTint = new Color(0.56f, 0.36f, 0.12f, 0.56f);
 
-        private static readonly Color SelfAccentBar = new Color(0.58f, 0.38f, 0.10f, 0.92f);
-        private static readonly Color SelfCardTint = new Color(0.58f, 0.42f, 0.16f, 0.09f);
-        private static readonly Color CrewAccentBar = new Color(0.09f, 0.22f, 0.44f, 0.92f);
-        private static readonly Color CrewCardTint = new Color(0.10f, 0.22f, 0.40f, 0.08f);
+        private static readonly Color SelfAccentBar = new Color(0.56f, 0.36f, 0.09f, 0.95f);
+        private static readonly Color SelfCardTint = new Color(0.42f, 0.28f, 0.10f, 0.28f);
+        private static readonly Color CrewAccentBar = new Color(0.08f, 0.21f, 0.44f, 0.95f);
+        private static readonly Color CrewCardTint = new Color(0.08f, 0.19f, 0.38f, 0.28f);
 
-        private static readonly Color SealEnabledTint = new Color(0.92f, 0.90f, 0.88f, 1f);
-        private static readonly Color SealDisabledTint = new Color(0.48f, 0.44f, 0.40f, 0.70f);
-        private static readonly Color PillRed = new Color(0.56f, 0.11f, 0.08f, 0.96f);
+        private static readonly Color SealEnabledTint = new Color(0.86f, 0.84f, 0.82f, 1f);
+        private static readonly Color SealDisabledTint = new Color(0.46f, 0.42f, 0.38f, 0.78f);
+        private static readonly Color PillRed = new Color(0.52f, 0.10f, 0.07f, 0.98f);
 
-        private static readonly Color TabWorldColor = new Color(0.56f, 0.37f, 0.11f, 1f);
-        private static readonly Color TabRegionColor = new Color(0.14f, 0.34f, 0.20f, 1f);
-        private static readonly Color TabLettersColor = new Color(0.48f, 0.12f, 0.10f, 1f);
+        private static readonly Color TabWorldColor = new Color(0.50f, 0.33f, 0.10f, 1f);
+        private static readonly Color TabRegionColor = new Color(0.13f, 0.31f, 0.18f, 1f);
+        private static readonly Color TabLettersColor = new Color(0.45f, 0.11f, 0.09f, 1f);
 
         // Curated dark fountain-pen ink palette for distinguishing sailors on parchment
         private static readonly Color[] AuthorInkPalette =
@@ -607,7 +608,7 @@ namespace SailwindHeraldChat.Client
             _pageCamera.farClipPlane = 1.1f;
             _pageCamera.cullingMask = 1 << 5; // Unity's built-in UI layer
             _pageCamera.clearFlags = CameraClearFlags.SolidColor;
-            _pageCamera.backgroundColor = ParchmentDayTint;
+            _pageCamera.backgroundColor = TransparentInkClear;
 
             _pageTexture = new RenderTexture((int)ScrollWidth, (int)ScrollHeight, 24)
             {
@@ -703,11 +704,11 @@ namespace SailwindHeraldChat.Client
             // Custom minimal sepia scrollbar on right edge of feed
             _scrollbarTrackGo = CreateRect("FeedScrollbarTrack", paperGo.transform, new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(-44f, 196f), new Vector2(-40f, FeedTopOffset - 4f));
             _scrollbarTrackRect = _scrollbarTrackGo.GetComponent<RectTransform>();
-            AddFlatImage(_scrollbarTrackGo, new Color(0.36f, 0.24f, 0.14f, 0.16f), raycast: false);
+            AddFlatImage(_scrollbarTrackGo, new Color(0.24f, 0.15f, 0.08f, 0.40f), raycast: false);
 
             var thumbGo = CreateRect("Thumb", _scrollbarTrackGo.transform, new Vector2(0f, 0f), new Vector2(1f, 0.35f), Vector2.zero, Vector2.zero);
             _scrollbarThumbRect = thumbGo.GetComponent<RectTransform>();
-            AddFlatImage(thumbGo, new Color(0.34f, 0.21f, 0.11f, 0.62f), raycast: false);
+            AddFlatImage(thumbGo, new Color(0.24f, 0.14f, 0.07f, 0.78f), raycast: false);
             _scrollbarTrackGo.SetActive(false);
 
             // Empty state label centered in viewport
@@ -1587,6 +1588,8 @@ namespace SailwindHeraldChat.Client
 
         private static Texture2D GenerateParchmentTexture(int w, int h)
         {
+            // Transparent ink-only ornament layer (double maritime frame + corner diamonds + compass rose watermark)
+            // so Sailwind's own matte 3D scroll parchment shows through seamlessly with zero bloom or glare.
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, mipChain: false);
             tex.hideFlags = HideFlags.HideAndDontSave;
             tex.wrapMode = TextureWrapMode.Clamp;
@@ -1600,78 +1603,29 @@ namespace SailwindHeraldChat.Client
             const float compassCardinalR = 160f;
             const float compassInterR = 112f;
 
+            const byte inkR = 38;
+            const byte inkG = 22;
+            const byte inkB = 11;
+
             for (int y = 0; y < h; y++)
             {
-                float ny = (float)y / (h - 1);
                 int my = y < (h - 1 - y) ? y : (h - 1 - y);
-                float dyN = (ny - 0.5f) * 2f;
-                float laidLine = Mathf.Sin(y * 0.52f) * 0.0055f;
-
                 for (int x = 0; x < w; x++)
                 {
-                    float nx = (float)x / (w - 1);
                     int mx = x < (w - 1 - x) ? x : (w - 1 - x);
-                    float dxN = (nx - 0.5f) * 2f;
+                    float alpha = SampleFrameOrnament(mx, my);
 
-                    // Multi-octave organic parchment grain + faint laid-paper wire texture
-                    float n1 = Mathf.PerlinNoise(nx * 4.4f + 1.3f, ny * 4.4f + 2.7f);
-                    float n2 = Mathf.PerlinNoise(nx * 16.5f + 7.1f, ny * 16.5f + 3.4f);
-                    float n3 = Mathf.PerlinNoise(nx * 54.0f + 0.5f, ny * 54.0f + 9.2f);
-                    float grain = (n1 * 0.52f + n2 * 0.30f + n3 * 0.18f) - 0.5f;
-
-                    // Subtle aged foxing spots near margins
-                    float foxNoise = Mathf.PerlinNoise(nx * 29.0f + 13.7f, ny * 29.0f + 4.9f);
-                    float edgeDistNorm = Mathf.Clamp01(Mathf.Min(nx, Math.Min(1f - nx, Math.Min(ny, 1f - ny))) * 5.0f);
-                    float foxing = foxNoise > 0.78f ? (foxNoise - 0.78f) * 0.42f * (1.2f - edgeDistNorm * 0.65f) : 0f;
-
-                    // Warm aged vignette (PBR-calibrated matte parchment albedo to stay below bloom threshold in sun)
-                    float radial = Mathf.Clamp01(dxN * dxN * 0.62f + dyN * dyN * 0.54f);
-                    float vigR = 1f - radial * 0.105f;
-                    float vigG = 1f - radial * 0.135f;
-                    float vigB = 1f - radial * 0.185f;
-
-                    float r = (0.765f + grain * 0.064f + laidLine - foxing * 0.40f) * vigR;
-                    float g = (0.698f + grain * 0.064f + laidLine - foxing * 0.52f) * vigG;
-                    float b = (0.568f + grain * 0.066f + laidLine - foxing * 0.64f) * vigB;
-
-                    // Subtle compass rose watermark in feed center
                     float cdx = x - compassCx;
                     float cdy = y - compassCy;
                     if (Mathf.Abs(cdx) <= compassOuterR + 4f && Mathf.Abs(cdy) <= compassOuterR + 4f)
                     {
                         float wm = SampleCompassWatermark(cdx, cdy, compassOuterR, compassInnerR, compassCardinalR, compassInterR);
-                        if (wm > 0.0005f)
-                        {
-                            r = Mathf.Lerp(r, 0.18f, wm);
-                            g = Mathf.Lerp(g, 0.10f, wm);
-                            b = Mathf.Lerp(b, 0.05f, wm);
-                        }
+                        if (wm > alpha) alpha = wm;
                     }
 
-                    // Ornate double-line maritime border & corner motifs
-                    float inkAlpha = SampleFrameOrnament(mx, my);
-                    if (inkAlpha > 0.001f)
-                    {
-                        r = Mathf.Lerp(r, 0.15f, inkAlpha);
-                        g = Mathf.Lerp(g, 0.09f, inkAlpha);
-                        b = Mathf.Lerp(b, 0.04f, inkAlpha);
-                    }
-
-                    // Soft edge bevel darkening at very perimeter
-                    int minEdge = mx < my ? mx : my;
-                    if (minEdge < 7)
-                    {
-                        float edgeFade = 0.84f + (minEdge / 7f) * 0.16f;
-                        r *= edgeFade;
-                        g *= edgeFade;
-                        b *= edgeFade;
-                    }
-
-                    pixels[y * w + x] = new Color32(
-                        (byte)(Mathf.Clamp01(r) * 255f),
-                        (byte)(Mathf.Clamp01(g) * 255f),
-                        (byte)(Mathf.Clamp01(b) * 255f),
-                        255);
+                    // UI/Default blends alpha as srcA*srcA onto transparent clear, so take sqrt for accurate final opacity.
+                    byte outA = alpha > 0.0005f ? (byte)(Mathf.Clamp01(Mathf.Sqrt(alpha)) * 255f) : (byte)0;
+                    pixels[y * w + x] = new Color32(inkR, inkG, inkB, outA);
                 }
             }
 
@@ -1990,8 +1944,8 @@ namespace SailwindHeraldChat.Client
             tex.filterMode = FilterMode.Bilinear;
 
             var pixels = new Color32[w * h];
-            Color fill = new Color(0.68f, 0.60f, 0.46f, 0.42f);
-            Color border = new Color(0.20f, 0.12f, 0.06f, 0.72f);
+            Color fill = new Color(0.24f, 0.15f, 0.08f, 0.28f);
+            Color border = new Color(0.16f, 0.09f, 0.04f, 0.84f);
 
             for (int y = 0; y < h; y++)
             {
@@ -2025,14 +1979,14 @@ namespace SailwindHeraldChat.Client
 
             var pixels = new Color32[w * h];
             Color fill = focused
-                ? new Color(0.82f, 0.76f, 0.64f, 0.90f)
-                : new Color(0.68f, 0.61f, 0.47f, 0.46f);
+                ? new Color(0.56f, 0.46f, 0.30f, 0.44f)
+                : new Color(0.24f, 0.15f, 0.08f, 0.30f);
             Color outerBorder = focused
-                ? new Color(0.14f, 0.08f, 0.03f, 0.95f)
-                : new Color(0.24f, 0.15f, 0.08f, 0.72f);
+                ? new Color(0.12f, 0.06f, 0.02f, 0.96f)
+                : new Color(0.18f, 0.10f, 0.05f, 0.84f);
             Color innerBorder = focused
-                ? new Color(0.56f, 0.38f, 0.12f, 0.82f)
-                : new Color(0.28f, 0.18f, 0.10f, 0.36f);
+                ? new Color(0.54f, 0.36f, 0.10f, 0.88f)
+                : new Color(0.24f, 0.15f, 0.08f, 0.56f);
 
             for (int y = 0; y < h; y++)
             {
@@ -2063,9 +2017,9 @@ namespace SailwindHeraldChat.Client
             tex.filterMode = FilterMode.Bilinear;
 
             var pixels = new Color32[w * h];
-            Color fill = new Color(0.76f, 0.38f, 0.22f, 0.11f);
-            Color ruleStrong = new Color(0.56f, 0.16f, 0.10f, 0.62f);
-            Color ruleSoft = new Color(0.56f, 0.16f, 0.10f, 0.26f);
+            Color fill = new Color(0.54f, 0.22f, 0.11f, 0.34f);
+            Color ruleStrong = new Color(0.48f, 0.12f, 0.08f, 0.84f);
+            Color ruleSoft = new Color(0.48f, 0.12f, 0.08f, 0.52f);
 
             for (int y = 0; y < h; y++)
             {
