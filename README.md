@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="icon.png" alt="Sailwind Herald Chat" width="112" />
+  <img src="https://raw.githubusercontent.com/pander33/SailwindHeraldChat/main/icon.png" alt="Sailwind Herald Chat" width="112" />
 </p>
 
 <h1 align="center">📜 Sailwind Herald Chat</h1>
@@ -13,7 +13,7 @@
   <a href="https://store.steampowered.com/app/1764530/"><img src="https://img.shields.io/badge/game-Sailwind-1b2838?logo=steam&logoColor=white" alt="Sailwind" /></a>
   <a href="https://github.com/BepInEx/BepInEx/releases"><img src="https://img.shields.io/badge/BepInEx-5.x-orange" alt="BepInEx 5.x" /></a>
   <a href="https://github.com/pander33/SailwindCoop"><img src="https://img.shields.io/badge/SailwindCoop-optional-2ea44f" alt="SailwindCoop Optional" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License" /></a>
+  <a href="https://github.com/pander33/SailwindHeraldChat/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License" /></a>
 </p>
 
 ---
@@ -51,9 +51,9 @@ Already installed? Jump straight in:
 > **Requirements:** [BepInEx 5](https://github.com/BepInEx/BepInEx/releases) (required) and [SailwindCoop](https://github.com/pander33/SailwindCoop) (optional — needed only for multiplayer).
 
 1. **Close Sailwind.**
-2. Download the client ZIP (`SailwindHeraldChat-<version>.zip`) from [Releases](https://github.com/pander33/SailwindHeraldChat/releases) (or get it from your host).
+2. Install through a Thunderstore mod manager from the [Thunderstore page](https://thunderstore.io/c/sailwind/p/pander33/SailwindHeraldChat/), **or** download the client ZIP (`SailwindHeraldChat-<version>.zip`) from [Releases](https://github.com/pander33/SailwindHeraldChat/releases) (or get it from your host).
    - *Skip **Source code** and **ServerPlugin** — those are not for players.*
-3. In Steam, right-click **Sailwind** → **Manage** → **Browse local files**.
+3. For a manual install, in Steam right-click **Sailwind** → **Manage** → **Browse local files**.
 4. Open the ZIP and copy its `BepInEx` folder into your Sailwind folder (next to `Sailwind.exe`), merging folders when asked.
    - *Updating? Replace the old DLL rather than keeping two copies.*
 5. Make sure this file exists, then launch the game:
@@ -203,12 +203,12 @@ On Windows, you need the **.NET 10 SDK**, **.NET Framework 4.6** reference assem
 .\Tools\verify-all.ps1
 ```
 
-For custom paths, pass `-SailwindDir "C:\Games\Sailwind"` and `-SailwindCoopServerDll "C:\Server\SailwindCoop.Server.dll"`. The script builds both release ZIPs into `dist/`, runs offline client and server smoke checks, and checks the Git diff. It does not install the mod or launch the game.
+For custom paths, pass `-SailwindDir "C:\Games\Sailwind"` and `-SailwindCoopServerDll "C:\Server\SailwindCoop.Server.dll"`. The script builds the Thunderstore package, the manual client ZIP and the server plugin ZIP into `dist/`, runs offline client and server smoke checks, and checks the Git diff. It does not install the mod or launch the game.
 
 </details>
 
 ---
 
 <p align="center">
-  Released under the <a href="LICENSE">MIT License</a>.
+  Released under the <a href="https://github.com/pander33/SailwindHeraldChat/blob/main/LICENSE">MIT License</a>.
 </p>

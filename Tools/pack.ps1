@@ -14,6 +14,19 @@ if (-not (Test-Path $manifestPath)) {
 $manifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $modName = [string]$manifest.name
 $version = [string]$manifest.version_number
+if ([string]::IsNullOrWhiteSpace($modName)) { throw 'manifest.json is missing a name.' }
+if ([string]$manifest.description -and ([string]$manifest.description).Length -gt 250) {
+    throw "manifest.json description exceeds 250 characters ($(([string]$manifest.description).Length))"
+}
+
+$pluginSource = Get-Content (Join-Path $repo 'HeraldChatPlugin.cs') -Raw
+if ($pluginSource -notmatch 'ModVersion\s*=\s*"(\d+\.\d+\.\d+)"') {
+    throw 'Could not find HeraldChatPlugin.ModVersion in HeraldChatPlugin.cs'
+}
+$codeVersion = $Matches[1]
+if ($codeVersion -ne $version) {
+    throw "manifest.json version_number ($version) does not match HeraldChatPlugin.ModVersion ($codeVersion)"
+}
 
 $clientCsproj = Join-Path $repo 'SailwindHeraldChat.csproj'
 $serverCsproj = Join-Path $repo 'ServerPlugin\SailwindHeraldChat.ServerPlugin.csproj'
@@ -23,6 +36,16 @@ $genIconScript = Join-Path $PSScriptRoot 'generate-icon.ps1'
 if (-not (Test-Path $iconPath)) {
     & $genIconScript
     if ($LASTEXITCODE -ne 0) { throw 'generate-icon.ps1 failed.' }
+}
+
+$pngBytes = [System.IO.File]::ReadAllBytes($iconPath)
+if ($pngBytes.Length -lt 24 -or $pngBytes[0] -ne 0x89 -or $pngBytes[1] -ne 0x50 -or $pngBytes[2] -ne 0x4E -or $pngBytes[3] -ne 0x47) {
+    throw 'icon.png is not a valid PNG image'
+}
+$w = ([int]$pngBytes[16] -shl 24) -bor ([int]$pngBytes[17] -shl 16) -bor ([int]$pngBytes[18] -shl 8) -bor [int]$pngBytes[19]
+$h = ([int]$pngBytes[20] -shl 24) -bor ([int]$pngBytes[21] -shl 16) -bor ([int]$pngBytes[22] -shl 8) -bor [int]$pngBytes[23]
+if ($w -ne 256 -or $h -ne 256) {
+    throw "icon.png must be 256x256 for Thunderstore (actual: ${w}x${h})"
 }
 
 $clientBuildArgs = @('build', $clientCsproj, '-c', 'Release', '--nologo', '-p:DeployToGame=false')
@@ -99,6 +122,16 @@ function New-PosixZip {
     }
 }
 
+$thunderstoreZip = Join-Path $distDir "$modName-$version-thunderstore.zip"
+New-PosixZip -ZipPath $thunderstoreZip -Entries @{
+    'manifest.json'            = $manifestPath
+    'icon.png'                 = $iconPath
+    'README.md'                = (Join-Path $repo 'README.md')
+    'CHANGELOG.md'             = (Join-Path $repo 'CHANGELOG.md')
+    'LICENSE'                  = (Join-Path $repo 'LICENSE')
+    'SailwindHeraldChat.dll'   = $clientDll
+}
+
 $clientZip = Join-Path $distDir "$modName-$version.zip"
 New-PosixZip -ZipPath $clientZip -Entries @{
     'manifest.json'                                            = $manifestPath
@@ -117,3 +150,6 @@ New-PosixZip -ZipPath $serverZip -Entries @{
 }
 
 Write-Host "Packaging complete."
+Write-Host "  Thunderstore: $thunderstoreZip"
+Write-Host "  Manual/GitHub: $clientZip"
+Write-Host "  Server plugin: $serverZip"
