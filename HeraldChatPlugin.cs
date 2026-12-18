@@ -18,7 +18,7 @@ namespace SailwindHeraldChat
     [BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class HeraldChatPlugin : BaseUnityPlugin
     {
-        public const string ModVersion = "0.1.0";
+        public const string ModVersion = "0.1.1";
 
         internal static ManualLogSource Log { get; private set; }
         internal static HeraldChatPlugin Instance { get; private set; }
@@ -30,7 +30,6 @@ namespace SailwindHeraldChat
         private bool _wasPlayingScene;
 
         private ConfigEntry<bool> _cfgSoundAlerts;
-        private ConfigEntry<bool> _cfgToastHints;
         private ConfigEntry<bool> _cfgSoloScrollNotes;
         private ConfigEntry<KeyCode> _cfgPointerToggleKey;
 
@@ -41,8 +40,6 @@ namespace SailwindHeraldChat
 
             _cfgSoundAlerts = Config.Bind("Herald", "EnableSoundAlerts", true,
                 "Play parchment rustle sounds on incoming Herald dispatches.");
-            _cfgToastHints = Config.Bind("Herald", "EnableToastHints", true,
-                "Show brief Sailwind/co-op toast notifications for Herald controls and new dispatches.");
             _cfgSoloScrollNotes = Config.Bind("Herald", "AllowSoloScrollNotes", true,
                 "Allow opening a scroll in Herald mode for local session notes when playing Solo.");
             _cfgPointerToggleKey = Config.Bind("Herald", "PointerToggleKey", KeyCode.F5,
@@ -61,7 +58,6 @@ namespace SailwindHeraldChat
             _controller = new HeraldChatController(_bridge, Log)
             {
                 EnableSoundAlerts = () => _cfgSoundAlerts == null || _cfgSoundAlerts.Value,
-                EnableToastHints = () => _cfgToastHints == null || _cfgToastHints.Value,
                 AllowSoloScrollNotes = () => _cfgSoloScrollNotes == null || _cfgSoloScrollNotes.Value,
                 TogglePointerKey = () => _cfgPointerToggleKey?.Value ?? KeyCode.F5,
             };
@@ -96,6 +92,17 @@ namespace SailwindHeraldChat
                     _bridge.RunGuarded(() => _controller.Tick());
                 else
                     _controller.Tick();
+            }
+        }
+
+        internal void OnRunnerLateUpdate()
+        {
+            if (_controller != null)
+            {
+                if (_bridge != null)
+                    _bridge.RunGuarded(() => _controller.LateTick());
+                else
+                    _controller.LateTick();
             }
         }
 
@@ -141,6 +148,12 @@ namespace SailwindHeraldChat
         {
             if (_owner != null)
                 _owner.OnRunnerUpdate();
+        }
+
+        private void LateUpdate()
+        {
+            if (_owner != null)
+                _owner.OnRunnerLateUpdate();
         }
     }
 }

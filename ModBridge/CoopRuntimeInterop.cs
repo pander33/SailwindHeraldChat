@@ -35,7 +35,6 @@ namespace SailwindHeraldChat.ModBridge
         private static PropertyInfo _pGameMenu;
         private static PropertyInfo _pPlayers;
         private static PropertyInfo _pNet;
-        private static MethodInfo _mShowToast;
         private static FieldInfo _fMoneyHand;
         private static FieldInfo _fMoneyHandOffering;
 
@@ -630,34 +629,6 @@ namespace SailwindHeraldChat.ModBridge
             return "";
         }
 
-        public static void ShowToast(string text, float durationSec)
-        {
-            if (string.IsNullOrEmpty(text)) return;
-            try
-            {
-                if (NotificationUi.instance != null)
-                {
-                    NotificationUi.instance.ShowNotification(text, durationSec);
-                    return;
-                }
-            }
-            catch { }
-
-            if (UsingOfficialBridgeV2)
-            {
-                _boundBridge.ShowToast(text, durationSec);
-                return;
-            }
-
-            EnsureResolved();
-            object coop = GetCoopInstance();
-            if (coop != null && _mShowToast != null)
-            {
-                try { _mShowToast.Invoke(coop, new object[] { text, durationSec }); }
-                catch { }
-            }
-        }
-
         private static object GetCoopInstance()
         {
             if (_pCoopInstance == null) return null;
@@ -757,7 +728,6 @@ namespace SailwindHeraldChat.ModBridge
                     _pPlayers = _tCoopBehaviour.GetProperty("Players", allInst);
                     _pNet = _tCoopBehaviour.GetProperty("Net", allInst);
                     _fMoneyHand = _tCoopBehaviour.GetField("_moneyHand", allInst);
-                    _mShowToast = _tCoopBehaviour.GetMethod("ShowToast", allInst);
 
                     if (_fMoneyHand != null)
                         _fMoneyHandOffering = _fMoneyHand.FieldType.GetField("_offering", allInst);

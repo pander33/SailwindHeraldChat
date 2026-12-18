@@ -2,6 +2,15 @@
 
 All notable changes to **SailwindHeraldChat** will be documented in this file.
 
+## [0.1.1] - 2026-12-18
+
+### Fixed
+- Kept the native Herald chat page active for non-leader co-op players (both held and desk scrolls) by re-asserting the bound page texture, visibility, open mesh, and arrows in `Update`/`LateUpdate` whenever external item sync updates overwrite the scroll surface, while preserving the latest vanilla page texture and safely restoring material overrides on close.
+- Prevented a 1-frame vanilla arrow flash on open and ensured scroll arrow bounce animation works reliably during incoming item sync ticks.
+
+### Changed
+- Removed top-of-screen toast notifications for incoming dispatches and scroll pickup hints (keeping the 3D unread wax seal on nearby scrolls and optional parchment rustle sound alerts).
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

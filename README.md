@@ -27,7 +27,7 @@ Use it to stay in touch across the seas with **SailwindCoop**, or try it **solo*
 ## ✨ Features
 
 - 📜 **No Floating Chat Boxes** — Messages render directly on the scroll's own page. Close Herald and your scroll goes right back to normal.
-- 🔴 **Unread Wax Seal & Alerts** — A pulsing red wax seal marks unread messages on nearby scrolls, paired with optional parchment rustle sounds and brief notifications.
+- 🔴 **Unread Wax Seal & Alerts** — A pulsing red wax seal marks unread messages on nearby scrolls, paired with optional parchment rustle sounds.
 - 🌍 **World, Region & Crew Channels** — Broadcast across the whole sea, hail nearby sailors in your archipelago, or message your crew privately.
 - 🪶 **Hand or Desk Writing** — Right-click a scroll in your hand, or hold a purchased **Ink Set** and click a scroll resting on your desk.
 - 🌐 **Write in Your Language** — Full support for English, Cyrillic, Chinese, Japanese, and Korean (including system IME and copy-paste).
@@ -130,7 +130,7 @@ Scroll buttons and labels are in English, while messages support multiple script
 ## ⚙️ Advanced & Server Setup
 
 <details>
-<summary><strong>🔧 Client Settings (cursor key, sounds, notifications, solo notes)</strong></summary>
+<summary><strong>🔧 Client Settings (cursor key, sounds, solo notes)</strong></summary>
 
 After launching Sailwind once with the mod installed, close the game and open:
 
@@ -141,10 +141,9 @@ BepInEx/config/com.pander33.sailwind.heraldchat.cfg
 Under `[Herald]`, you can change `PointerToggleKey = F5` to any other key (or `None` to disable the cursor shortcut), and toggle these options between `true` and `false`:
 
 - `EnableSoundAlerts` — play parchment rustle sounds for incoming messages.
-- `EnableToastHints` — show brief control hints and new-message notifications.
 - `AllowSoloScrollNotes` — allow using scrolls as temporary notes in solo play.
 
-Save the file and restart Sailwind. *(The legacy `UseParchmentOverlay` setting is ignored — messages always appear directly on the scroll.)*
+Save the file and restart Sailwind. *(Legacy `UseParchmentOverlay` and `EnableToastHints` settings are ignored — messages always appear directly on the scroll without top-of-screen toast notifications.)*
 
 </details>
 

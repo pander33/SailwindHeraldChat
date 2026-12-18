@@ -251,7 +251,8 @@ namespace SailwindHeraldChat.Client
 
         public bool Bind(ShipItemScroll scroll, bool desk, Texture renderedTexture)
         {
-            if (IsBoundTo(scroll)) return true;
+            if (IsBoundTo(scroll) && _desk == desk && _renderedTexture == renderedTexture)
+                return EnsureBoundVisuals();
             Restore();
             if (scroll == null || renderedTexture == null ||
                 !HeraldScrollAssets.TryGetScrollParts(scroll, out Renderer page, out GameObject up,
@@ -279,7 +280,7 @@ namespace SailwindHeraldChat.Client
             _wasUp = up != null && up.activeSelf;
             _wasDown = down != null && down.activeSelf;
 
-            if (desk) filter.sharedMesh = openMesh;
+            if (filter != null && openMesh != null) filter.sharedMesh = openMesh;
             page.enabled = true;
             material.mainTexture = renderedTexture;
             ApplyMattePaperOverrides(material);
@@ -356,12 +357,55 @@ namespace SailwindHeraldChat.Client
             _hasOrigGlossyReflections = false;
         }
 
+        private bool EnsureBoundVisuals()
+        {
+            if (_scroll == null || _renderer == null || _renderedTexture == null)
+                return false;
+
+            Material currentMat = _renderer.sharedMaterial;
+            if (currentMat == null || currentMat != _material)
+            {
+                // Always acquire the per-renderer material instance rather than mutating a shared asset.
+                currentMat = _renderer.material;
+                if (currentMat == null)
+                    return false;
+                if (_material != null && _material != currentMat)
+                    RestoreMattePaperOverrides(_material);
+                _material = currentMat;
+                if (currentMat.mainTexture != null && currentMat.mainTexture != _renderedTexture)
+                    _originalTexture = currentMat.mainTexture;
+                ApplyMattePaperOverrides(currentMat);
+            }
+
+            Texture currentTex = _material.mainTexture;
+            if (currentTex != _renderedTexture)
+            {
+                if (currentTex != null)
+                    _originalTexture = currentTex;
+                _material.mainTexture = _renderedTexture;
+            }
+
+            if (!_renderer.enabled)
+                _renderer.enabled = true;
+
+            if (_filter != null && _openMesh != null && _filter.sharedMesh != _openMesh)
+                _filter.sharedMesh = _openMesh;
+
+            return true;
+        }
+
+        public void EnsurePresentation(bool older, bool newer)
+        {
+            if (!EnsureBoundVisuals())
+                return;
+            UpdateArrows(older, newer);
+        }
+
         private bool TryGetPageQuad(out Transform page, out Bounds bounds)
         {
             page = null;
             bounds = default;
-            if (_renderer == null || !_renderer.enabled || !_renderer.gameObject.activeInHierarchy ||
-                _material == null || _material.mainTexture != _renderedTexture)
+            if (!EnsureBoundVisuals() || !_renderer.gameObject.activeInHierarchy)
                 return false;
             MeshFilter filter = _renderer.GetComponent<MeshFilter>();
             if (filter == null || filter.sharedMesh == null) return false;
@@ -436,9 +480,10 @@ namespace SailwindHeraldChat.Client
 
         public void Restore(bool vanillaTransition = false)
         {
-            if (_material != null && _material.mainTexture == _renderedTexture)
+            if (_material != null)
             {
-                _material.mainTexture = _originalTexture;
+                if (_material.mainTexture == _renderedTexture)
+                    _material.mainTexture = _originalTexture;
                 RestoreMattePaperOverrides(_material);
             }
 
@@ -446,11 +491,18 @@ namespace SailwindHeraldChat.Client
             // Only restore our snapshot when the item is still in the same held/desk state.
             if (!vanillaTransition && _scroll != null && (_scroll.held == null) == _desk)
             {
-                if (_renderer != null) _renderer.enabled = _wasEnabled;
+                if (_renderer != null) _renderer.enabled = _desk ? _wasEnabled : true;
                 if (_desk && _filter != null && _filter.sharedMesh == _openMesh)
                     _filter.sharedMesh = _oldMesh;
-                if (_up != null) _up.SetActive(_wasUp);
-                if (_down != null) _down.SetActive(_wasDown);
+                if (_desk)
+                {
+                    if (_up != null) _up.SetActive(_wasUp);
+                    if (_down != null) _down.SetActive(_wasDown);
+                }
+                else
+                {
+                    HeraldScrollAssets.InvokeUpdateArrows(_scroll);
+                }
             }
             _scroll = null;
             _renderer = null;

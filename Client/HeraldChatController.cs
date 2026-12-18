@@ -62,7 +62,6 @@ namespace SailwindHeraldChat.Client
         private float _nextBadgeAt;
         private float _lastAlertSoundAt = -99f;
         private float _lastParchmentBroadcastAt = -99f;
-        private bool _heraldHintShown;
         private uint _clientNonce;
         private int _escapeConsumedFrame = -1;
         private int _rmbConsumedFrame = -1;
@@ -99,7 +98,6 @@ namespace SailwindHeraldChat.Client
         private float _peerMeshHistoryWindowUntil;
 
         public Func<bool> EnableSoundAlerts = () => true;
-        public Func<bool> EnableToastHints = () => true;
         public Func<bool> AllowSoloScrollNotes = () => true;
         public Func<KeyCode> TogglePointerKey = () => KeyCode.F5;
 
@@ -184,12 +182,6 @@ namespace SailwindHeraldChat.Client
             if (_overlayOpen) CloseNativePage(vanillaTransition: IsHeraldScroll(scroll));
             _heldScroll = scroll;
             _deskScroll = null;
-            if (CanUseHeraldInCurrentMode() && _sessionActive && !_heraldHintShown && _model.ChatEnabled)
-            {
-                _heraldHintShown = true;
-                if (EnableToastHints == null || EnableToastHints())
-                    CoopRuntimeInterop.ShowToast("Right-click scroll for Herald chat", 3.5f);
-            }
         }
 
         public void OnScrollDrop(ShipItemScroll scroll)
@@ -240,6 +232,7 @@ namespace SailwindHeraldChat.Client
             _wheelHandledThisFrame = Time.frameCount;
             if (Mathf.Abs(input) > 0.001f && _parchmentUi.ScrollPage(Mathf.Sign(input)))
             {
+                _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
                 _nativePage.BounceArrow(older: input > 0f);
                 PlayParchmentLocalAndRemote();
             }
@@ -328,6 +321,18 @@ namespace SailwindHeraldChat.Client
             }
         }
 
+        public void LateTick()
+        {
+            if (!_overlayOpen || _overlaySuspendedByExternalUi)
+                return;
+
+            ShipItemScroll active = ResolveActiveHeraldScroll();
+            if (active == null || !_nativePage.IsBoundTo(active))
+                return;
+
+            _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
+        }
+
         public void Clear()
         {
             CloseNativePage();
@@ -342,7 +347,6 @@ namespace SailwindHeraldChat.Client
             _hasTotemNearby = false;
             _nearbyInkItemId = 0u;
             _nearbyTotemItemId = 0u;
-            _heraldHintShown = false;
             _p2pHostEngine = null;
             _cachedPointer = null;
             _sessionActive = false;
@@ -796,12 +800,12 @@ namespace SailwindHeraldChat.Client
             {
                 bool isSelf = _localNetId != 0u && deliver.Entry.SenderNetId == _localNetId;
                 if (!isSelf)
-                    NotifyIncomingDispatch(deliver.Entry, pageVisible);
+                    NotifyIncomingDispatch();
             }
             RefreshBadges(Time.unscaledTime);
         }
 
-        private void NotifyIncomingDispatch(ChatEntryDto entry, bool currentlyReading)
+        private void NotifyIncomingDispatch()
         {
             float now = Time.unscaledTime;
             bool soundAllowed = EnableSoundAlerts == null || EnableSoundAlerts();
@@ -809,15 +813,6 @@ namespace SailwindHeraldChat.Client
             {
                 _lastAlertSoundAt = now;
                 try { if (UISoundPlayer.instance != null) UISoundPlayer.instance.PlayParchmentSound(); } catch { }
-            }
-
-            bool toastAllowed = EnableToastHints == null || EnableToastHints();
-            if (toastAllowed && !currentlyReading)
-            {
-                string sender = string.IsNullOrEmpty(entry.SenderName) ? "Sailor" : entry.SenderName;
-                if (entry.Channel == (byte)ChatChannel.System)
-                    sender = "Harbormaster";
-                CoopRuntimeInterop.ShowToast("Herald: " + sender + " sent a dispatch", 3f);
             }
         }
 
@@ -1120,7 +1115,10 @@ namespace SailwindHeraldChat.Client
             try
             {
                 RefreshParchmentUi(forceRebuild: true);
-                return _nativePage.Bind(scroll, desk: scroll == _deskScroll, renderedTexture: _parchmentUi.PageTexture);
+                if (!_nativePage.Bind(scroll, desk: scroll == _deskScroll, renderedTexture: _parchmentUi.PageTexture))
+                    return false;
+                _nativePage.UpdateArrows(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
+                return true;
             }
             catch (Exception e)
             {
@@ -1185,6 +1183,7 @@ namespace SailwindHeraldChat.Client
                 }
             }
 
+            _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
             TickPointerMode(active);
             bool typing = IsComposing;
             if (typing != _lastOverlayInputFocused)
@@ -1252,7 +1251,7 @@ namespace SailwindHeraldChat.Client
                 _parchmentUiDirty = true;
                 RefreshBadges(now);
             }
-            _nativePage.UpdateArrows(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
+            _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
             PublishInput(IsComposing);
         }
 
