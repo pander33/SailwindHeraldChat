@@ -1141,9 +1141,18 @@ namespace SailwindHeraldChat.Client
 
         private bool EnsureNativePageOrClose(ShipItemScroll scroll)
         {
-            if (_nativePage.IsBoundTo(scroll) &&
-                _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer))
-                return true;
+            try
+            {
+                if (_nativePage.IsBoundTo(scroll) &&
+                    _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer))
+                    return true;
+            }
+            catch (Exception e)
+            {
+                // A renderer mutation can throw before returning false. Follow the
+                // same rebind/close path so a dead page cannot keep gameplay input.
+                _log?.LogWarning("[HeraldChat] Could not update the native scroll page: " + e.Message);
+            }
             if (TryPresentNativePage(scroll))
             {
                 TraceScrollPresentation("rebound", scroll);
@@ -1162,19 +1171,32 @@ namespace SailwindHeraldChat.Client
 
         private void CloseNativePage(PageCloseReason reason, bool vanillaTransition = false)
         {
-            if (_overlayOpen)
+            bool wasOpen = _overlayOpen;
+            _overlayOpen = false;
+            try
             {
-                TraceScrollPresentation("closed:" + reason, _deskScroll != null ? _deskScroll : _heldScroll);
-                SaveCurrentTabDraft();
-                _overlayOpen = false;
-                _parchmentUi.Hide(preserveDraft: true);
+                if (wasOpen)
+                {
+                    TraceScrollPresentation("closed:" + reason, _deskScroll != null ? _deskScroll : _heldScroll);
+                    try { SaveCurrentTabDraft(); }
+                    finally { _parchmentUi.Hide(preserveDraft: true); }
+                }
             }
-            ReleasePointerMode();
-            _nativePage.Restore(vanillaTransition);
-            _heraldScrollIds.Clear();
-            _deskScroll = null;
-            _overlaySuspendedByExternalUi = false;
-            PublishInput(false);
+            finally
+            {
+                try { ReleasePointerMode(); }
+                finally
+                {
+                    try { _nativePage.Restore(vanillaTransition); }
+                    finally
+                    {
+                        _heraldScrollIds.Clear();
+                        _deskScroll = null;
+                        _overlaySuspendedByExternalUi = false;
+                        PublishInput(false);
+                    }
+                }
+            }
         }
 
         private static void PublishInput(bool typing)

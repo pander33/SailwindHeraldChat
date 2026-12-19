@@ -21,6 +21,8 @@ namespace SailwindHeraldChat.Client
         private static readonly FieldInfo FFilter = AccessTools.Field(typeof(ShipItemScroll), "filter");
         private static readonly FieldInfo FOpenMesh = AccessTools.Field(typeof(ShipItemScroll), "openMesh");
         private static readonly FieldInfo FClosedMesh = AccessTools.Field(typeof(ShipItemScroll), "closedMesh");
+        private static readonly FieldInfo FCurrentPage = AccessTools.Field(typeof(ShipItemScroll), "currentPage");
+        private static readonly FieldInfo FPageCount = AccessTools.Field(typeof(ShipItemScroll), "pageCount");
         private static readonly MethodInfo MUpdateArrows = AccessTools.Method(typeof(ShipItemScroll), "UpdateArrows");
 
         private static Font _font;
@@ -62,6 +64,20 @@ namespace SailwindHeraldChat.Client
             }
 
             return pageRenderer != null;
+        }
+
+        internal static Renderer CurrentPageRenderer(ShipItemScroll scroll)
+            => scroll == null ? null : FPage?.GetValue(scroll) as Renderer;
+
+        internal static bool TryGetVanillaArrows(ShipItemScroll scroll, out bool up, out bool down)
+        {
+            up = down = false;
+            if (scroll == null || FCurrentPage == null || FPageCount == null) return false;
+            if (!(FCurrentPage.GetValue(scroll) is int index) || !(FPageCount.GetValue(scroll) is int count) ||
+                index < 0 || count <= index) return false;
+            up = index > 0;
+            down = index < count - 1;
+            return true;
         }
 
         public static void InvokeUpdateArrows(ShipItemScroll scroll)
@@ -225,6 +241,7 @@ namespace SailwindHeraldChat.Client
         private static readonly int MainTexture = Shader.PropertyToID("_MainTex");
         private const int NoBlock = -2, RendererBlock = -1;
         private MaterialPropertyBlock _savedBlock, _workingBlock, _slotProbe;
+        private readonly List<Material> _materialSlots = new List<Material>(1);
         private int _blockSlot = NoBlock;
         private bool _isolatedTexture;
         private ShipItemScroll _scroll;
@@ -237,6 +254,7 @@ namespace SailwindHeraldChat.Client
         private MeshFilter _filter;
         private Mesh _vanillaMesh;
         private Mesh _openMesh;
+        private Mesh _closedMesh;
         private bool _desk;
         private bool _vanillaEnabled;
         private bool _vanillaUp;
@@ -255,7 +273,28 @@ namespace SailwindHeraldChat.Client
         private float _origGlossyReflections;
         private bool _wasReflOffKeyword;
 
-        public bool IsBoundTo(ShipItemScroll scroll) => scroll != null && _scroll == scroll && _renderer != null;
+        public bool IsBoundTo(ShipItemScroll scroll) => scroll != null && _scroll == scroll && _renderer != null &&
+            HeraldScrollAssets.CurrentPageRenderer(scroll) == _renderer;
+
+        internal bool OwnsDeskPresentation(ShipItemScroll scroll) => _desk && IsBoundTo(scroll) && scroll.held == null;
+
+        internal bool VanillaDeskOpen => _vanillaEnabled && _renderer != null && _renderer.enabled;
+
+        internal void ObserveVanillaDeskOpen(ShipItemScroll scroll, bool open)
+        {
+            // Called just after an accepted network projection. We cannot
+            // infer a native open that happens to match Herald's open mesh.
+            if (!OwnsDeskPresentation(scroll)) return;
+            _vanillaEnabled = open;
+            Mesh intendedMesh = open ? _openMesh : _closedMesh;
+            if (intendedMesh != null) _vanillaMesh = intendedMesh;
+            if (!open) _vanillaUp = _vanillaDown = false;
+            else if (HeraldScrollAssets.TryGetVanillaArrows(scroll, out bool up, out bool down))
+            {
+                _vanillaUp = up;
+                _vanillaDown = down;
+            }
+        }
 
         public bool Bind(ShipItemScroll scroll, bool desk, Texture renderedTexture)
         {
@@ -264,7 +303,7 @@ namespace SailwindHeraldChat.Client
             Restore();
             if (scroll == null || renderedTexture == null ||
                 !HeraldScrollAssets.TryGetScrollParts(scroll, out Renderer page, out GameObject up,
-                    out GameObject down, out MeshFilter filter, out Mesh openMesh, out _) ||
+                    out GameObject down, out MeshFilter filter, out Mesh openMesh, out Mesh closedMesh) ||
                 (desk && (filter == null || openMesh == null)))
                 return false;
 
@@ -279,11 +318,13 @@ namespace SailwindHeraldChat.Client
             _filter = filter;
             _vanillaMesh = filter != null ? filter.sharedMesh : null;
             _openMesh = openMesh;
+            _closedMesh = closedMesh;
             _desk = desk;
             _vanillaEnabled = page.enabled;
             _vanillaUp = up != null && up.activeSelf;
             _vanillaDown = down != null && down.activeSelf;
-            return EnsureBoundVisuals();
+            if (!EnsureBoundVisuals()) return false;
+            return true;
         }
 
         private void ReadBlock(MaterialPropertyBlock block, int slot)
@@ -314,6 +355,8 @@ namespace SailwindHeraldChat.Client
 
             // Preserve a pre-existing block, or the latest whole-block
             // replacement made by another owner while the page was visible.
+            // Unity cannot remove one arbitrary property, so writers sharing
+            // this scope should replace their block rather than edit our live copy.
             ReadBlock(_savedBlock, slot);
             _workingBlock.SetTexture(MainTexture, _renderedTexture);
             foreach (string property in MatteProperties)
@@ -346,7 +389,10 @@ namespace SailwindHeraldChat.Client
         private void SelectMaterial(Material sharedMaterial)
         {
             ReleaseTexture();
-            _isolatedTexture = sharedMaterial.HasProperty(MainTexture);
+            _renderer.GetSharedMaterials(_materialSlots);
+            // Do not change any other submesh's appearance with a renderer-wide block.
+            _isolatedTexture = _materialSlots.Count == 1 && sharedMaterial.HasProperty(MainTexture);
+            _materialSlots.Clear();
             if (_isolatedTexture) _material = sharedMaterial;
             else BindLegacyMaterial();
         }
@@ -446,7 +492,7 @@ namespace SailwindHeraldChat.Client
 
         private bool EnsureBoundVisuals()
         {
-            if (_scroll == null || _renderer == null || _renderedTexture == null)
+            if (!IsBoundTo(_scroll) || !_renderer.gameObject.activeInHierarchy || _renderedTexture == null)
                 return false;
 
             Material currentMat = _renderer.sharedMaterial;
@@ -491,11 +537,11 @@ namespace SailwindHeraldChat.Client
             return true;
         }
 
-        public void EnsurePresentation(bool older, bool newer)
+        public bool EnsurePresentation(bool older, bool newer)
         {
-            if (!EnsureBoundVisuals())
-                return;
+            if (!EnsureBoundVisuals()) return false;
             UpdateArrows(older, newer);
+            return true;
         }
 
         private bool TryGetPageQuad(out Transform page, out Bounds bounds)
@@ -588,39 +634,72 @@ namespace SailwindHeraldChat.Client
                 Juicebox.juice.TweenScale(arrow, Vector3.one * 1.1f, 0.22f, JuiceboxTween.quadraticOut, returnToOrigin: true);
         }
 
+        private void RestoreOwnedGeometry(bool vanillaTransition)
+        {
+            // Pickup/drop can install a new native state while the old
+            // projection is open; leave those transitions entirely alone.
+            if (vanillaTransition || _scroll == null || (_scroll.held == null) != _desk) return;
+            HeraldScrollAssets.TryGetScrollParts(_scroll, out Renderer page, out GameObject up,
+                out GameObject down, out MeshFilter filter, out _, out _);
+
+            // The native page can be replaced without replacing the filter
+            // or arrows. Restore exactly the original components that remain
+            // attached to the scroll and still hold values written by Herald.
+            // Vanilla OnPickup always opens this manual. A delayed closed
+            // snapshot is not the native presentation of the actual local hand.
+            bool stillHeld = !_desk && _scroll.held != null && _scroll.held.GetHeldItem() == _scroll;
+            bool samePage = page != null && page == _renderer;
+            if (samePage && (stillHeld || page.enabled)) page.enabled = stillHeld || _vanillaEnabled;
+            if (filter != null && filter == _filter && _openMesh != null &&
+                (filter.sharedMesh == _openMesh || (stillHeld && filter.sharedMesh == _closedMesh)))
+                filter.sharedMesh = stillHeld ? _openMesh : _vanillaMesh;
+
+            bool ownUp = _arrowsApplied && up != null && up == _up && up.activeSelf == _appliedUp;
+            bool ownDown = _arrowsApplied && down != null && down == _down && down.activeSelf == _appliedDown;
+            if (!_desk && samePage && page.enabled && ((ownUp && ownDown) ||
+                (stillHeld && up != null && up == _up && down != null && down == _down)))
+                HeraldScrollAssets.InvokeUpdateArrows(_scroll);
+            else
+            {
+                if (ownUp) up.SetActive(_vanillaUp);
+                if (ownDown) down.SetActive(_vanillaDown);
+            }
+        }
+
         public void Restore(bool vanillaTransition = false)
         {
-            ReleaseTexture();
-
-            // Do not roll back a pickup/drop or overwrite another writer's
-            // latest geometry on release. The material underneath the block
-            // already contains whatever manual page vanilla last accepted.
-            if (!vanillaTransition && _scroll != null && (_scroll.held == null) == _desk)
+            try
             {
-                if (_renderer != null && _renderer.enabled) _renderer.enabled = _vanillaEnabled;
-                if (_filter != null && _openMesh != null && _filter.sharedMesh == _openMesh)
-                    _filter.sharedMesh = _vanillaMesh;
-                bool ownUp = _arrowsApplied && (_up == null || _up.activeSelf == _appliedUp);
-                bool ownDown = _arrowsApplied && (_down == null || _down.activeSelf == _appliedDown);
-                if (!_desk && _renderer != null && _renderer.enabled && ownUp && ownDown)
-                    HeraldScrollAssets.InvokeUpdateArrows(_scroll);
-                else
+                try { ReleaseTexture(); }
+                catch (Exception e)
                 {
-                    if (ownUp && _up != null) _up.SetActive(_vanillaUp);
-                    if (ownDown && _down != null) _down.SetActive(_vanillaDown);
+                    HeraldChatPlugin.Log?.LogWarning("[HeraldChat] Could not restore the scroll texture: " + e.Message);
+                }
+                try { RestoreOwnedGeometry(vanillaTransition); }
+                catch (Exception e)
+                {
+                    HeraldChatPlugin.Log?.LogWarning("[HeraldChat] Could not restore the scroll geometry: " + e.Message);
                 }
             }
-            _scroll = null;
-            _renderer = null;
-            _material = null;
-            _originalTexture = null;
-            _renderedTexture = null;
-            _up = null;
-            _down = null;
-            _filter = null;
-            _openMesh = null;
-            _vanillaMesh = null;
-            _arrowsApplied = false;
+            finally
+            {
+                // A failed renderer write cannot keep the controller bound
+                // to the old page or prevent it from clearing input capture.
+                _scroll = null;
+                _renderer = null;
+                _material = null;
+                _originalTexture = null;
+                _renderedTexture = null;
+                _up = null;
+                _down = null;
+                _filter = null;
+                _openMesh = null;
+                _closedMesh = null;
+                _vanillaMesh = null;
+                _blockSlot = NoBlock;
+                _isolatedTexture = false;
+                _arrowsApplied = false;
+            }
         }
     }
 }

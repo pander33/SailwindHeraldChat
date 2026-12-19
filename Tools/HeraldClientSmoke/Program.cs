@@ -648,6 +648,16 @@ namespace HeraldClientSmoke
                         x.OpCode.Code == Mono.Cecil.Cil.Code.Ldfld && x.Operand is FieldReference field &&
                         field.Name == "_rmbConsumedScrollId"),
                         "The native toggle must consume duplicate RMB input in the same frame");
+                    var recover = controller?.Methods.SingleOrDefault(x => x.Name == "EnsureNativePageOrClose");
+                    var refresh = recover?.Body.Instructions.FirstOrDefault(x =>
+                        x.Operand is MethodReference called && called.Name == "EnsurePresentation");
+                    Assert(refresh != null && recover.Body.ExceptionHandlers.Any(h =>
+                        h.HandlerType == Mono.Cecil.Cil.ExceptionHandlerType.Catch &&
+                        h.CatchType?.FullName == "System.Exception" && h.TryStart.Offset <= refresh.Offset &&
+                        (h.TryEnd == null || refresh.Offset < h.TryEnd.Offset)) &&
+                        recover.Body.Instructions.Any(x =>
+                            x.Operand is MethodReference called && called.Name == "CloseNativePage"),
+                        "A failed native page update must enter the rebind/close path even if it throws");
                     Assert(view != null && Calls(view, "UnityEngine.Camera", "set_targetTexture") &&
                         Calls(view, "UnityEngine.Canvas", "set_worldCamera") && Calls(view, "UnityEngine.Camera", "Render"),
                         "Herald layout must render to a local texture");
