@@ -220,6 +220,13 @@ namespace SailwindHeraldChat.Client
     /// </summary>
     internal sealed class HeraldNativePage
     {
+        // Sailwind's Unity Material.mainTexture targets _MainTex. Keep Herald's
+        // texture on the renderer, not on the material that vanilla/Co-op own.
+        private static readonly int MainTexture = Shader.PropertyToID("_MainTex");
+        private const int NoBlock = -2, RendererBlock = -1;
+        private MaterialPropertyBlock _savedBlock, _workingBlock, _slotProbe;
+        private int _blockSlot = NoBlock;
+        private bool _isolatedTexture;
         private ShipItemScroll _scroll;
         private Renderer _renderer;
         private Material _material;
@@ -228,12 +235,13 @@ namespace SailwindHeraldChat.Client
         private GameObject _up;
         private GameObject _down;
         private MeshFilter _filter;
-        private Mesh _oldMesh;
+        private Mesh _vanillaMesh;
         private Mesh _openMesh;
         private bool _desk;
-        private bool _wasEnabled;
-        private bool _wasUp;
-        private bool _wasDown;
+        private bool _vanillaEnabled;
+        private bool _vanillaUp;
+        private bool _vanillaDown;
+        private bool _arrowsApplied, _appliedUp, _appliedDown;
         private bool _hasOrigGloss;
         private float _origGloss;
         private bool _hasOrigSmooth;
@@ -260,31 +268,110 @@ namespace SailwindHeraldChat.Client
                 (desk && (filter == null || openMesh == null)))
                 return false;
 
-            // Vanilla OnLoad and FlipPage already set mainTexture on this per-renderer material.
-            // Never mutate sharedMaterial or the scroll's pages/currentPage.
-            Material material = page.material;
+            Material material = page.sharedMaterial;
             if (material == null || material.mainTexture == null) return false;
 
             _scroll = scroll;
             _renderer = page;
-            _material = material;
-            _originalTexture = material.mainTexture;
             _renderedTexture = renderedTexture;
             _up = up;
             _down = down;
             _filter = filter;
-            _oldMesh = filter != null ? filter.sharedMesh : null;
+            _vanillaMesh = filter != null ? filter.sharedMesh : null;
             _openMesh = openMesh;
             _desk = desk;
-            _wasEnabled = page.enabled;
-            _wasUp = up != null && up.activeSelf;
-            _wasDown = down != null && down.activeSelf;
+            _vanillaEnabled = page.enabled;
+            _vanillaUp = up != null && up.activeSelf;
+            _vanillaDown = down != null && down.activeSelf;
+            return EnsureBoundVisuals();
+        }
 
-            if (filter != null && openMesh != null) filter.sharedMesh = openMesh;
-            page.enabled = true;
-            material.mainTexture = renderedTexture;
-            ApplyMattePaperOverrides(material);
-            return true;
+        private void ReadBlock(MaterialPropertyBlock block, int slot)
+        {
+            if (slot == RendererBlock) _renderer.GetPropertyBlock(block);
+            else _renderer.GetPropertyBlock(block, slot);
+        }
+
+        private void WriteBlock(MaterialPropertyBlock block, int slot)
+        {
+            if (slot == RendererBlock) _renderer.SetPropertyBlock(block);
+            else _renderer.SetPropertyBlock(block, slot);
+        }
+
+        private void EnsureIsolatedTexture()
+        {
+            _savedBlock ??= new MaterialPropertyBlock();
+            _workingBlock ??= new MaterialPropertyBlock();
+            _slotProbe ??= new MaterialPropertyBlock();
+            // An existing per-material block on the page slot takes precedence.
+            // Use its own scope rather than hiding it with a new indexed block.
+            ReadBlock(_slotProbe, 0);
+            int slot = _slotProbe.isEmpty ? RendererBlock : 0;
+            if (_blockSlot != slot) ReleasePropertyBlock();
+            ReadBlock(_workingBlock, slot);
+            if (_blockSlot == slot && _workingBlock.GetTexture(MainTexture) == _renderedTexture)
+                return;
+
+            // Preserve a pre-existing block, or the latest whole-block
+            // replacement made by another owner while the page was visible.
+            ReadBlock(_savedBlock, slot);
+            _workingBlock.SetTexture(MainTexture, _renderedTexture);
+            foreach (string property in MatteProperties)
+                if (_material.HasProperty(property)) _workingBlock.SetFloat(property, 0f);
+            _blockSlot = slot;
+            WriteBlock(_workingBlock, slot);
+        }
+
+        private static readonly string[] MatteProperties =
+        {
+            "_Glossiness", "_Smoothness", "_Metallic", "_SpecularHighlights", "_GlossyReflections",
+        };
+
+        private void ReleasePropertyBlock()
+        {
+            int slot = _blockSlot;
+            if (slot == NoBlock) return;
+            _blockSlot = NoBlock;
+            if (_renderer != null)
+            {
+                ReadBlock(_workingBlock, slot);
+                if (_workingBlock.GetTexture(MainTexture) == _renderedTexture)
+                    WriteBlock(_savedBlock.isEmpty ? null : _savedBlock, slot);
+            }
+            _savedBlock.Clear();
+            _workingBlock.Clear();
+            _slotProbe.Clear();
+        }
+
+        private void SelectMaterial(Material sharedMaterial)
+        {
+            ReleaseTexture();
+            _isolatedTexture = sharedMaterial.HasProperty(MainTexture);
+            if (_isolatedTexture) _material = sharedMaterial;
+            else BindLegacyMaterial();
+        }
+
+        private void BindLegacyMaterial()
+        {
+            _isolatedTexture = false;
+            _material = _renderer.material; // Never mutate the shared material asset.
+            if (_material == null) return;
+            _originalTexture = _material.mainTexture;
+            ApplyMattePaperOverrides(_material);
+        }
+
+        private void ReleaseTexture()
+        {
+            ReleasePropertyBlock();
+            if (!_isolatedTexture && _material != null)
+            {
+                if (_material.mainTexture == _renderedTexture)
+                    _material.mainTexture = _originalTexture;
+                RestoreMattePaperOverrides(_material);
+            }
+            _material = null;
+            _originalTexture = null;
+            _isolatedTexture = false;
         }
 
         private void ApplyMattePaperOverrides(Material material)
@@ -363,33 +450,43 @@ namespace SailwindHeraldChat.Client
                 return false;
 
             Material currentMat = _renderer.sharedMaterial;
-            if (currentMat == null || currentMat != _material)
-            {
-                // Always acquire the per-renderer material instance rather than mutating a shared asset.
-                currentMat = _renderer.material;
-                if (currentMat == null)
-                    return false;
-                if (_material != null && _material != currentMat)
-                    RestoreMattePaperOverrides(_material);
-                _material = currentMat;
-                if (currentMat.mainTexture != null && currentMat.mainTexture != _renderedTexture)
-                    _originalTexture = currentMat.mainTexture;
-                ApplyMattePaperOverrides(currentMat);
-            }
+            if (currentMat == null) return false;
+            if (currentMat != _material) SelectMaterial(currentMat);
+            if (_material == null) return false;
 
-            Texture currentTex = _material.mainTexture;
-            if (currentTex != _renderedTexture)
+            if (_isolatedTexture)
             {
-                if (currentTex != null)
-                    _originalTexture = currentTex;
-                _material.mainTexture = _renderedTexture;
+                try { EnsureIsolatedTexture(); }
+                catch (Exception error)
+                {
+                    ReleasePropertyBlock();
+                    HeraldChatPlugin.Log?.LogWarning("[HeraldChat] Page property-block unavailable, using the local material: " + error.Message);
+                    BindLegacyMaterial();
+                    if (_material == null) return false;
+                }
+            }
+            if (!_isolatedTexture)
+            {
+                // Older/unusual renderer fallback. Remember the most recent
+                // native page, not just the texture when Herald first opened.
+                Texture currentTex = _material.mainTexture;
+                if (currentTex != _renderedTexture)
+                {
+                    if (currentTex != null) _originalTexture = currentTex;
+                    _material.mainTexture = _renderedTexture;
+                }
             }
 
             if (!_renderer.enabled)
+            {
+                _vanillaEnabled = false;
                 _renderer.enabled = true;
-
+            }
             if (_filter != null && _openMesh != null && _filter.sharedMesh != _openMesh)
+            {
+                _vanillaMesh = _filter.sharedMesh;
                 _filter.sharedMesh = _openMesh;
+            }
 
             return true;
         }
@@ -466,8 +563,21 @@ namespace SailwindHeraldChat.Client
 
         public void UpdateArrows(bool older, bool newer)
         {
-            if (_up != null && _up.activeSelf != older) _up.SetActive(older);
-            if (_down != null && _down.activeSelf != newer) _down.SetActive(newer);
+            if (_up != null)
+            {
+                bool was = _up.activeSelf;
+                if (!_arrowsApplied || was != _appliedUp) _vanillaUp = was;
+                if (was != older) _up.SetActive(older);
+            }
+            if (_down != null)
+            {
+                bool was = _down.activeSelf;
+                if (!_arrowsApplied || was != _appliedDown) _vanillaDown = was;
+                if (was != newer) _down.SetActive(newer);
+            }
+            _arrowsApplied = true;
+            _appliedUp = older;
+            _appliedDown = newer;
         }
 
         public void BounceArrow(bool older)
@@ -480,28 +590,24 @@ namespace SailwindHeraldChat.Client
 
         public void Restore(bool vanillaTransition = false)
         {
-            if (_material != null)
-            {
-                if (_material.mainTexture == _renderedTexture)
-                    _material.mainTexture = _originalTexture;
-                RestoreMattePaperOverrides(_material);
-            }
+            ReleaseTexture();
 
-            // OnPickup/OnDrop may already have restored vanilla mesh/visibility and arrows.
-            // Only restore our snapshot when the item is still in the same held/desk state.
+            // Do not roll back a pickup/drop or overwrite another writer's
+            // latest geometry on release. The material underneath the block
+            // already contains whatever manual page vanilla last accepted.
             if (!vanillaTransition && _scroll != null && (_scroll.held == null) == _desk)
             {
-                if (_renderer != null) _renderer.enabled = _desk ? _wasEnabled : true;
-                if (_desk && _filter != null && _filter.sharedMesh == _openMesh)
-                    _filter.sharedMesh = _oldMesh;
-                if (_desk)
-                {
-                    if (_up != null) _up.SetActive(_wasUp);
-                    if (_down != null) _down.SetActive(_wasDown);
-                }
+                if (_renderer != null && _renderer.enabled) _renderer.enabled = _vanillaEnabled;
+                if (_filter != null && _openMesh != null && _filter.sharedMesh == _openMesh)
+                    _filter.sharedMesh = _vanillaMesh;
+                bool ownUp = _arrowsApplied && (_up == null || _up.activeSelf == _appliedUp);
+                bool ownDown = _arrowsApplied && (_down == null || _down.activeSelf == _appliedDown);
+                if (!_desk && _renderer != null && _renderer.enabled && ownUp && ownDown)
+                    HeraldScrollAssets.InvokeUpdateArrows(_scroll);
                 else
                 {
-                    HeraldScrollAssets.InvokeUpdateArrows(_scroll);
+                    if (ownUp && _up != null) _up.SetActive(_vanillaUp);
+                    if (ownDown && _down != null) _down.SetActive(_vanillaDown);
                 }
             }
             _scroll = null;
@@ -513,7 +619,8 @@ namespace SailwindHeraldChat.Client
             _down = null;
             _filter = null;
             _openMesh = null;
-            _oldMesh = null;
+            _vanillaMesh = null;
+            _arrowsApplied = false;
         }
     }
 }

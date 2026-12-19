@@ -23,6 +23,12 @@ namespace SailwindHeraldChat.Client
     /// </summary>
     internal sealed class HeraldChatController
     {
+        private enum PageCloseReason
+        {
+            ScrollPickedUp, ScrollDropped, RightClick, NotPlaying, HandLost, DeskOutOfReach,
+            Reset, SwitchingScroll, BindFailed, ViewUnavailable, ResumeFailed, RendererUnavailable, Escape
+        }
+
         private const float ProximityPollSeconds = 0.25f;
         private const float BadgePollSeconds = 0.50f;
         private const float HistoryRetrySeconds = 2.0f;
@@ -65,6 +71,7 @@ namespace SailwindHeraldChat.Client
         private uint _clientNonce;
         private int _escapeConsumedFrame = -1;
         private int _rmbConsumedFrame = -1;
+        private int _rmbConsumedScrollId;
         private int _overlayEnterConsumedFrame = -1;
         private int _overlayTabConsumedFrame = -1;
         private int _wheelHandledThisFrame = -1;
@@ -102,6 +109,7 @@ namespace SailwindHeraldChat.Client
         public Func<KeyCode> TogglePointerKey = () => KeyCode.F5;
 
         public HeraldChatModel Model => _model;
+        internal HeraldNativePage NativePageForCoopProjection => _nativePage;
         public HeraldTransportMode TransportMode => _transportMode;
         public bool IsComposing => _overlayOpen && !_overlaySuspendedByExternalUi && _parchmentUi.IsEditing;
         public bool IsReadingInputActive => _overlayOpen && !_overlaySuspendedByExternalUi && CanStartComposing();
@@ -179,7 +187,7 @@ namespace SailwindHeraldChat.Client
         public void OnScrollPickup(ShipItemScroll scroll)
         {
             if (scroll == null || !scroll.sold || scroll.held == null) return;
-            if (_overlayOpen) CloseNativePage(vanillaTransition: IsHeraldScroll(scroll));
+            if (_overlayOpen) CloseNativePage(PageCloseReason.ScrollPickedUp, vanillaTransition: IsHeraldScroll(scroll));
             _heldScroll = scroll;
             _deskScroll = null;
         }
@@ -188,7 +196,7 @@ namespace SailwindHeraldChat.Client
         {
             if (scroll == null) return;
             if (_heraldScrollIds.Contains(scroll.GetInstanceID()))
-                CloseNativePage(vanillaTransition: true);
+                CloseNativePage(PageCloseReason.ScrollDropped, vanillaTransition: true);
             if (_heldScroll == scroll) _heldScroll = null;
             if (_deskScroll == scroll) _deskScroll = null;
             RefreshBadges(Time.unscaledTime);
@@ -197,10 +205,14 @@ namespace SailwindHeraldChat.Client
         public bool TryHandleScrollAltActivate(ShipItemScroll scroll)
         {
             if (scroll == null || !scroll.sold || !CanUseHeraldInCurrentMode()) return false;
+            // More than one input adapter can deliver the same native press.
+            int scrollId = scroll.GetInstanceID();
+            if (_rmbConsumedFrame == Time.frameCount && _rmbConsumedScrollId == scrollId) return true;
             if (IsHeraldScroll(scroll))
             {
                 _rmbConsumedFrame = Time.frameCount;
-                CloseNativePage();
+                _rmbConsumedScrollId = scrollId;
+                CloseNativePage(PageCloseReason.RightClick);
                 PlayParchmentLocalAndRemote();
                 return true;
             }
@@ -209,6 +221,7 @@ namespace SailwindHeraldChat.Client
                 return false;
             if (!TryOpenNativePage(scroll, null, focusInput: false)) return false;
             _rmbConsumedFrame = Time.frameCount;
+            _rmbConsumedScrollId = scrollId;
             return true;
         }
 
@@ -232,7 +245,7 @@ namespace SailwindHeraldChat.Client
             _wheelHandledThisFrame = Time.frameCount;
             if (Mathf.Abs(input) > 0.001f && _parchmentUi.ScrollPage(Mathf.Sign(input)))
             {
-                _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
+                if (!EnsureNativePageOrClose(scroll)) return true;
                 _nativePage.BounceArrow(older: input > 0f);
                 PlayParchmentLocalAndRemote();
             }
@@ -251,7 +264,7 @@ namespace SailwindHeraldChat.Client
 
             if (!CanUseHeraldInCurrentMode())
             {
-                CloseNativePage();
+                CloseNativePage(PageCloseReason.NotPlaying);
                 _heldScroll = null;
                 _deskScroll = null;
                 if (_unreadBadges.Count > 0) DestroyAllBadges();
@@ -280,12 +293,12 @@ namespace SailwindHeraldChat.Client
 
             if (_heldScroll != null && _heldScroll.held == null)
             {
-                if (IsHeraldScroll(_heldScroll)) CloseNativePage();
+                if (IsHeraldScroll(_heldScroll)) CloseNativePage(PageCloseReason.HandLost);
                 _heldScroll = null;
             }
 
             if (_deskScroll != null && (_deskScroll.held != null || !IsDeskScrollInReach(_deskScroll)))
-                CloseNativePage();
+                CloseNativePage(PageCloseReason.DeskOutOfReach);
 
             ShipItemScroll active = ResolveActiveHeraldScroll();
             bool readingHerald = active != null && _heraldScrollIds.Contains(active.GetInstanceID());
@@ -327,15 +340,13 @@ namespace SailwindHeraldChat.Client
                 return;
 
             ShipItemScroll active = ResolveActiveHeraldScroll();
-            if (active == null || !_nativePage.IsBoundTo(active))
-                return;
-
-            _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
+            if (active != null)
+                EnsureNativePageOrClose(active);
         }
 
         public void Clear()
         {
-            CloseNativePage();
+            CloseNativePage(PageCloseReason.Reset);
             _draftsByTab.Clear();
             _activeUiTab = HeraldUiTab.World;
             DestroyAllBadges();
@@ -1087,7 +1098,7 @@ namespace SailwindHeraldChat.Client
 
         private bool TryOpenNativePage(ShipItemScroll scroll, ShipItemInkSet ink, bool focusInput)
         {
-            CloseNativePage();
+            CloseNativePage(PageCloseReason.SwitchingScroll);
             if (scroll.held == null)
                 _deskScroll = scroll;
             else
@@ -1097,10 +1108,11 @@ namespace SailwindHeraldChat.Client
             ProbeNearbyItems(preferredInk: ink);
             if (!TryPresentNativePage(scroll))
             {
-                CloseNativePage();
+                CloseNativePage(PageCloseReason.BindFailed);
                 return false;
             }
 
+            TraceScrollPresentation("opened", scroll);
             MarkVisibleChannelRead();
             _model.SnapToLatest();
             if (focusInput) _parchmentUi.FocusInput();
@@ -1127,10 +1139,32 @@ namespace SailwindHeraldChat.Client
             }
         }
 
-        private void CloseNativePage(bool vanillaTransition = false)
+        private bool EnsureNativePageOrClose(ShipItemScroll scroll)
+        {
+            if (_nativePage.IsBoundTo(scroll) &&
+                _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer))
+                return true;
+            if (TryPresentNativePage(scroll))
+            {
+                TraceScrollPresentation("rebound", scroll);
+                return true;
+            }
+            CloseNativePage(PageCloseReason.RendererUnavailable);
+            return false;
+        }
+
+        private void TraceScrollPresentation(string action, ShipItemScroll scroll)
+        {
+            _log?.LogDebug("[HeraldChat] Scroll " + action + " frame=" + Time.frameCount +
+                " item=" + (scroll != null ? scroll.GetInstanceID() : 0) +
+                " transport=" + _transportMode);
+        }
+
+        private void CloseNativePage(PageCloseReason reason, bool vanillaTransition = false)
         {
             if (_overlayOpen)
             {
+                TraceScrollPresentation("closed:" + reason, _deskScroll != null ? _deskScroll : _heldScroll);
                 SaveCurrentTabDraft();
                 _overlayOpen = false;
                 _parchmentUi.Hide(preserveDraft: true);
@@ -1155,7 +1189,7 @@ namespace SailwindHeraldChat.Client
             if (active == null || GameState.sleeping || GameState.inBed != null ||
                 BoatCamera.on || GameState.currentShipyard != null)
             {
-                CloseNativePage();
+                CloseNativePage(PageCloseReason.ViewUnavailable);
                 return;
             }
 
@@ -1165,6 +1199,7 @@ namespace SailwindHeraldChat.Client
                 {
                     SaveCurrentTabDraft();
                     _overlaySuspendedByExternalUi = true;
+                    TraceScrollPresentation("suspended:external-ui", active);
                     ReleasePointerMode();
                     _parchmentUi.Hide(preserveDraft: true);
                     _nativePage.Restore();
@@ -1178,12 +1213,13 @@ namespace SailwindHeraldChat.Client
                 _overlaySuspendedByExternalUi = false;
                 if (!TryPresentNativePage(active))
                 {
-                    CloseNativePage();
+                    CloseNativePage(PageCloseReason.ResumeFailed);
                     return;
                 }
+                TraceScrollPresentation("resumed", active);
             }
 
-            _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
+            if (!EnsureNativePageOrClose(active)) return;
             TickPointerMode(active);
             bool typing = IsComposing;
             if (typing != _lastOverlayInputFocused)
@@ -1207,7 +1243,7 @@ namespace SailwindHeraldChat.Client
                 if (Input.GetKeyDown(KeyCode.Escape) && !ConsumedEscapeThisFrame && CanStartComposing())
                 {
                     _escapeConsumedFrame = Time.frameCount;
-                    CloseNativePage();
+                    CloseNativePage(PageCloseReason.Escape);
                     PlayParchmentLocalAndRemote();
                     return;
                 }
@@ -1251,7 +1287,7 @@ namespace SailwindHeraldChat.Client
                 _parchmentUiDirty = true;
                 RefreshBadges(now);
             }
-            _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
+            if (!EnsureNativePageOrClose(active)) return;
             PublishInput(IsComposing);
         }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.CodeDom.Compiler;
 using System.Collections.Generic;
 using System.IO;
@@ -631,8 +632,22 @@ namespace HeraldClientSmoke
 
                     var nativePage = FindType(modAsm, "SailwindHeraldChat.Client.HeraldNativePage");
                     var view = FindType(modAsm, "SailwindHeraldChat.Client.HeraldParchmentUi");
-                    Assert(nativePage != null && Calls(nativePage, "UnityEngine.Material", "set_mainTexture"),
-                        "Herald must paint onto the native page material");
+                    Assert(nativePage != null &&
+                        Calls(nativePage, "UnityEngine.Renderer", "GetPropertyBlock") &&
+                        Calls(nativePage, "UnityEngine.Renderer", "SetPropertyBlock") &&
+                        Calls(nativePage, "UnityEngine.MaterialPropertyBlock", "SetTexture"),
+                        "Herald must override the texture on the native renderer without taking over its material");
+                    Assert(Calls(nativePage, "UnityEngine.Material", "set_mainTexture"),
+                        "Native page must retain the compatibility fallback for unsupported shaders");
+
+                    var controller = FindType(modAsm, "SailwindHeraldChat.Client.HeraldChatController");
+                    var toggle = controller?.Methods.SingleOrDefault(x => x.Name == "TryHandleScrollAltActivate");
+                    Assert(toggle != null && toggle.Body.Instructions.Any(x =>
+                        x.OpCode.Code == Mono.Cecil.Cil.Code.Ldfld && x.Operand is FieldReference field &&
+                        field.Name == "_rmbConsumedFrame") && toggle.Body.Instructions.Any(x =>
+                        x.OpCode.Code == Mono.Cecil.Cil.Code.Ldfld && x.Operand is FieldReference field &&
+                        field.Name == "_rmbConsumedScrollId"),
+                        "The native toggle must consume duplicate RMB input in the same frame");
                     Assert(view != null && Calls(view, "UnityEngine.Camera", "set_targetTexture") &&
                         Calls(view, "UnityEngine.Canvas", "set_worldCamera") && Calls(view, "UnityEngine.Camera", "Render"),
                         "Herald layout must render to a local texture");
@@ -818,6 +833,7 @@ namespace HeraldClientSmoke
 
             string src = @"
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using UnityEngine;
 

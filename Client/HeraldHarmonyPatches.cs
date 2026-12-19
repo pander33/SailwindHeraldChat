@@ -53,6 +53,7 @@ namespace SailwindHeraldChat.Client
 
             log?.LogInfo("[HeraldChat] Game hooks installed: " + installed + "/" + total);
             CoopRuntimeInterop.InstallOptionalPatches(harmony, log);
+            HeraldScrollCoopProjection.TryInstall(harmony, log);
         }
 
         private static int TryPatch(
