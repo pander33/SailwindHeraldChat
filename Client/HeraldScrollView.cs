@@ -239,10 +239,10 @@ namespace SailwindHeraldChat.Client
         // Sailwind's Unity Material.mainTexture targets _MainTex. Keep Herald's
         // texture on the renderer, not on the material that vanilla/Co-op own.
         private static readonly int MainTexture = Shader.PropertyToID("_MainTex");
-        private const int NoBlock = -2, RendererBlock = -1;
-        private MaterialPropertyBlock _savedBlock, _workingBlock, _slotProbe;
+        private const int PageMaterialSlot = 0;
+        private MaterialPropertyBlock _workingBlock, _slotProbe;
         private readonly List<Material> _materialSlots = new List<Material>(1);
-        private int _blockSlot = NoBlock;
+        private bool _ownsIndexedBlock, _mirrorsRendererBlock;
         private bool _isolatedTexture;
         private ShipItemScroll _scroll;
         private Renderer _renderer;
@@ -327,42 +327,33 @@ namespace SailwindHeraldChat.Client
             return true;
         }
 
-        private void ReadBlock(MaterialPropertyBlock block, int slot)
+        private bool EnsureIsolatedTexture()
         {
-            if (slot == RendererBlock) _renderer.GetPropertyBlock(block);
-            else _renderer.GetPropertyBlock(block, slot);
-        }
-
-        private void WriteBlock(MaterialPropertyBlock block, int slot)
-        {
-            if (slot == RendererBlock) _renderer.SetPropertyBlock(block);
-            else _renderer.SetPropertyBlock(block, slot);
-        }
-
-        private void EnsureIsolatedTexture()
-        {
-            _savedBlock ??= new MaterialPropertyBlock();
             _workingBlock ??= new MaterialPropertyBlock();
             _slotProbe ??= new MaterialPropertyBlock();
-            // An existing per-material block on the page slot takes precedence.
-            // Use its own scope rather than hiding it with a new indexed block.
-            ReadBlock(_slotProbe, 0);
-            int slot = _slotProbe.isEmpty ? RendererBlock : 0;
-            if (_blockSlot != slot) ReleasePropertyBlock();
-            ReadBlock(_workingBlock, slot);
-            if (_blockSlot == slot && _workingBlock.GetTexture(MainTexture) == _renderedTexture)
-                return;
+            _renderer.GetPropertyBlock(_slotProbe, PageMaterialSlot);
+            bool slotIsOurs = _ownsIndexedBlock && _slotProbe.GetTexture(MainTexture) == _renderedTexture;
+            if (!slotIsOurs && !_slotProbe.isEmpty)
+            {
+                // A foreign indexed block takes precedence; never overwrite it.
+                _ownsIndexedBlock = false;
+                return false;
+            }
 
-            // Preserve a pre-existing block, or the latest whole-block
-            // replacement made by another owner while the page was visible.
-            // Unity cannot remove one arbitrary property, so writers sharing
-            // this scope should replace their block rather than edit our live copy.
-            ReadBlock(_savedBlock, slot);
+            // Indexed scope is ours only when it started empty. Mirror the
+            // latest renderer-wide values, but never write that foreign block.
+            _renderer.GetPropertyBlock(_workingBlock);
+            bool inherited = !_workingBlock.isEmpty;
+            if (slotIsOurs && !inherited && !_mirrorsRendererBlock)
+                return true; // Normal vanilla path: no per-frame block writes.
+
             _workingBlock.SetTexture(MainTexture, _renderedTexture);
             foreach (string property in MatteProperties)
                 if (_material.HasProperty(property)) _workingBlock.SetFloat(property, 0f);
-            _blockSlot = slot;
-            WriteBlock(_workingBlock, slot);
+            _ownsIndexedBlock = true;
+            _mirrorsRendererBlock = inherited;
+            _renderer.SetPropertyBlock(_workingBlock, PageMaterialSlot);
+            return true;
         }
 
         private static readonly string[] MatteProperties =
@@ -372,25 +363,37 @@ namespace SailwindHeraldChat.Client
 
         private void ReleasePropertyBlock()
         {
-            int slot = _blockSlot;
-            if (slot == NoBlock) return;
-            _blockSlot = NoBlock;
-            if (_renderer != null)
+            bool owned = _ownsIndexedBlock;
+            _ownsIndexedBlock = _mirrorsRendererBlock = false;
+            if (owned && _renderer != null)
             {
-                ReadBlock(_workingBlock, slot);
-                if (_workingBlock.GetTexture(MainTexture) == _renderedTexture)
-                    WriteBlock(_savedBlock.isEmpty ? null : _savedBlock, slot);
+                _renderer.GetPropertyBlock(_slotProbe, PageMaterialSlot);
+                // The unique Herald texture identifies our reserved slot.
+                // Unity cannot delete individual opaque keys: an indexed
+                // writer must replace the block, not retain this lease.
+                if (_slotProbe.GetTexture(MainTexture) == _renderedTexture)
+                    _renderer.SetPropertyBlock(null, PageMaterialSlot);
             }
-            _savedBlock.Clear();
-            _workingBlock.Clear();
-            _slotProbe.Clear();
+            _workingBlock?.Clear();
+            _slotProbe?.Clear();
+        }
+
+        private bool LegacyTextureIsVisible()
+        {
+            if (!_renderer.HasPropertyBlock()) return true;
+            _slotProbe ??= new MaterialPropertyBlock();
+            _renderer.GetPropertyBlock(_slotProbe, PageMaterialSlot);
+            if (_slotProbe.isEmpty) _renderer.GetPropertyBlock(_slotProbe);
+            // Do not open an invisible, gameplay-input-owning overlay when
+            // another renderer client already overrides the effective texture.
+            return _slotProbe.GetTexture(MainTexture) == null;
         }
 
         private void SelectMaterial(Material sharedMaterial)
         {
             ReleaseTexture();
             _renderer.GetSharedMaterials(_materialSlots);
-            // Do not change any other submesh's appearance with a renderer-wide block.
+            // Only lease an unambiguous single page slot.
             _isolatedTexture = _materialSlots.Count == 1 && sharedMaterial.HasProperty(MainTexture);
             _materialSlots.Clear();
             if (_isolatedTexture) _material = sharedMaterial;
@@ -502,7 +505,15 @@ namespace SailwindHeraldChat.Client
 
             if (_isolatedTexture)
             {
-                try { EnsureIsolatedTexture(); }
+                try
+                {
+                    if (!EnsureIsolatedTexture())
+                    {
+                        if (!LegacyTextureIsVisible()) return false;
+                        BindLegacyMaterial();
+                        if (_material == null) return false;
+                    }
+                }
                 catch (Exception error)
                 {
                     ReleasePropertyBlock();
@@ -513,6 +524,7 @@ namespace SailwindHeraldChat.Client
             }
             if (!_isolatedTexture)
             {
+                if (!LegacyTextureIsVisible()) return false;
                 // Older/unusual renderer fallback. Remember the most recent
                 // native page, not just the texture when Herald first opened.
                 Texture currentTex = _material.mainTexture;
@@ -548,7 +560,10 @@ namespace SailwindHeraldChat.Client
         {
             page = null;
             bounds = default;
-            if (!EnsureBoundVisuals() || !_renderer.gameObject.activeInHierarchy)
+            // IME anchoring also calls this outside the controller's guarded
+            // render update. Hit tests must never acquire or change the lease.
+            if (!IsBoundTo(_scroll) || _material == null || !_renderer.enabled ||
+                !_renderer.gameObject.activeInHierarchy)
                 return false;
             MeshFilter filter = _renderer.GetComponent<MeshFilter>();
             if (filter == null || filter.sharedMesh == null) return false;
@@ -696,7 +711,7 @@ namespace SailwindHeraldChat.Client
                 _openMesh = null;
                 _closedMesh = null;
                 _vanillaMesh = null;
-                _blockSlot = NoBlock;
+                _ownsIndexedBlock = _mirrorsRendererBlock = false;
                 _isolatedTexture = false;
                 _arrowsApplied = false;
             }

@@ -372,17 +372,28 @@ namespace SailwindHeraldChat.Client
 
         private void RenderPage()
         {
-            if (_pageCamera == null || _pageTexture == null || !_visible) return;
+            if (!_visible) return;
+            if (_pageCamera == null || _pageTexture == null)
+                throw new InvalidOperationException("The Herald page camera or texture is missing.");
             if (!_pageTexture.IsCreated())
             {
-                _pageTexture.Create();
+                if (!_pageTexture.Create())
+                    throw new InvalidOperationException("Could not allocate the Herald page texture.");
                 _renderDirty = true;
             }
             if (!_renderDirty && !IsInputFocused) return;
             _renderDirty = false;
-            Canvas.ForceUpdateCanvases();
-            UpdateScrollbarVisual();
-            _pageCamera.Render();
+            try
+            {
+                Canvas.ForceUpdateCanvases();
+                UpdateScrollbarVisual();
+                _pageCamera.Render();
+            }
+            catch
+            {
+                _renderDirty = true;
+                throw;
+            }
         }
 
         public void NotifyNewMessageArrived()

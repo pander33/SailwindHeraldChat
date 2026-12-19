@@ -639,6 +639,10 @@ namespace HeraldClientSmoke
                         "Herald must override the texture on the native renderer without taking over its material");
                     Assert(Calls(nativePage, "UnityEngine.Material", "set_mainTexture"),
                         "Native page must retain the compatibility fallback for unsupported shaders");
+                    var quad = nativePage.Methods.SingleOrDefault(x => x.Name == "TryGetPageQuad");
+                    Assert(quad != null && !quad.Body.Instructions.Any(x =>
+                        x.Operand is MethodReference called && called.Name == "EnsureBoundVisuals"),
+                        "Pointer and IME geometry lookup must not mutate the native renderer");
 
                     var controller = FindType(modAsm, "SailwindHeraldChat.Client.HeraldChatController");
                     var toggle = controller?.Methods.SingleOrDefault(x => x.Name == "TryHandleScrollAltActivate");
@@ -658,6 +662,15 @@ namespace HeraldClientSmoke
                         recover.Body.Instructions.Any(x =>
                             x.Operand is MethodReference called && called.Name == "CloseNativePage"),
                         "A failed native page update must enter the rebind/close path even if it throws");
+                    var drain = controller?.Methods.SingleOrDefault(x => x.Name == "UpdatePointerDrain");
+                    Assert(drain != null && drain.Body.Instructions.Any(x =>
+                        x.Operand is MethodReference called && called.Name == "PublishInput"),
+                        "Releasing the mouse drain must also clear the Co-op input capture");
+                    var resumeCursor = controller?.Methods.SingleOrDefault(x => x.Name == "RestoreCursorAfterModalIfReady");
+                    Assert(resumeCursor != null && resumeCursor.Body.Instructions.Any(x =>
+                        x.Operand is MethodReference called && called.DeclaringType.Name == "MouseLook" &&
+                        called.Name == "ToggleMouseLook"),
+                        "Returning from a modal must be able to restore camera look without changing the cursor");
                     Assert(view != null && Calls(view, "UnityEngine.Camera", "set_targetTexture") &&
                         Calls(view, "UnityEngine.Canvas", "set_worldCamera") && Calls(view, "UnityEngine.Camera", "Render"),
                         "Herald layout must render to a local texture");

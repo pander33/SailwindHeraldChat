@@ -26,7 +26,7 @@ namespace SailwindHeraldChat.Client
         private enum PageCloseReason
         {
             ScrollPickedUp, ScrollDropped, RightClick, NotPlaying, HandLost, DeskOutOfReach,
-            Reset, SwitchingScroll, BindFailed, ViewUnavailable, ResumeFailed, RendererUnavailable, Escape
+            Reset, SwitchingScroll, BindFailed, ViewUnavailable, ResumeFailed, SuspendFailed, RendererUnavailable, Escape
         }
 
         private const float ProximityPollSeconds = 0.25f;
@@ -1219,13 +1219,21 @@ namespace SailwindHeraldChat.Client
             {
                 if (!_overlaySuspendedByExternalUi)
                 {
-                    SaveCurrentTabDraft();
                     _overlaySuspendedByExternalUi = true;
-                    TraceScrollPresentation("suspended:external-ui", active);
-                    ReleasePointerMode();
-                    _parchmentUi.Hide(preserveDraft: true);
-                    _nativePage.Restore();
-                    PublishInput(false);
+                    try
+                    {
+                        SaveCurrentTabDraft();
+                        TraceScrollPresentation("suspended:external-ui", active);
+                        ReleasePointerMode();
+                        _parchmentUi.Hide(preserveDraft: true);
+                        _nativePage.Restore();
+                    }
+                    catch (Exception e)
+                    {
+                        _log?.LogWarning("[HeraldChat] Could not suspend the native scroll page: " + e.Message);
+                        CloseNativePage(PageCloseReason.SuspendFailed);
+                    }
+                    finally { PublishInput(false); }
                 }
                 return;
             }
@@ -1300,9 +1308,18 @@ namespace SailwindHeraldChat.Client
                 }
             }
 
-            if (_parchmentUiDirty)
-                RefreshParchmentUi(forceRebuild: false);
-            _parchmentUi.TickVisuals();
+            try
+            {
+                if (_parchmentUiDirty)
+                    RefreshParchmentUi(forceRebuild: false);
+                _parchmentUi.TickVisuals();
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[HeraldChat] Could not render the scroll: " + e.Message);
+                CloseNativePage(PageCloseReason.RendererUnavailable);
+                return;
+            }
             if (_parchmentUi.IsAtLatest && _model.CountUnread(GetViewChannel()) > 0)
             {
                 MarkVisibleChannelRead();
@@ -1452,9 +1469,17 @@ namespace SailwindHeraldChat.Client
             }
             if (ExternalUiOwnsCursor()) return;
             _restoreCursorAfterModal = false;
+            if (MouseLook.MouseLookIsEnabled()) return;
             // Do not clobber cursor settings the external modal already restored itself.
-            if (Cursor.lockState == CursorLockMode.None && Cursor.visible && !MouseLook.MouseLookIsEnabled())
+            if (Cursor.lockState == CursorLockMode.None && Cursor.visible)
                 RestorePriorCursor();
+            else if (_previousMouseLook && Cursor.lockState == _previousCursorLock &&
+                     Cursor.visible == _previousCursorVisible)
+            {
+                // Vanilla pause can restore the gameplay cursor but retain the
+                // MouseLook=false value it observed while Herald owned the mouse.
+                MouseLook.ToggleMouseLook(true);
+            }
         }
 
         private void RestorePriorCursor()
@@ -1472,7 +1497,12 @@ namespace SailwindHeraldChat.Client
             else if (_mouseReleasedAt < 0)
                 _mouseReleasedAt = Time.frameCount;
             else if (_mouseReleasedAt != Time.frameCount)
+            {
                 _releasePointerClicks = false;
+                // The Co-op bridge retains flags until explicitly replaced. A
+                // suspended page will not reach the normal PublishInput call.
+                PublishInput(IsComposing);
+            }
         }
 
         private ChatChannel GetViewChannel()
