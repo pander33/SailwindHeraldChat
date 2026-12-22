@@ -55,7 +55,7 @@ public sealed class HeraldChatServerPlugin : ServerPluginBase, IServerModEndpoin
     {
         Guid = HeraldProtocol.ModGuid,
         DisplayName = "Sailwind Herald Chat Server Plugin",
-        Version = "0.1.1",
+        Version = "0.1.2",
         ApiVersion = PluginMetadata.CurrentApiVersion,
         RequestedPermissions =
             PluginPermission.WorldRead |

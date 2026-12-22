@@ -66,8 +66,10 @@ if ($LASTEXITCODE -ne 0) { throw "ServerPlugin build failed ($LASTEXITCODE)" }
 
 $clientDll = Join-Path $repo 'bin\Release\SailwindHeraldChat.dll'
 $serverDll = Join-Path $repo 'ServerPlugin\bin\Release\net10.0\SailwindHeraldChat.ServerPlugin.dll'
+$serverManifest = Join-Path $repo 'ServerPlugin\bin\Release\net10.0\SailwindHeraldChat.ServerPlugin.plugin.json'
 if (-not (Test-Path $clientDll)) { throw "Missing built client DLL: $clientDll" }
 if (-not (Test-Path $serverDll)) { throw "Missing built server plugin DLL: $serverDll" }
+if (-not (Test-Path $serverManifest)) { throw "Missing server plugin manifest: $serverManifest" }
 
 $distDir = Join-Path $repo 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
@@ -144,9 +146,10 @@ New-PosixZip -ZipPath $clientZip -Entries @{
 
 $serverZip = Join-Path $distDir "$modName-ServerPlugin-$version.zip"
 New-PosixZip -ZipPath $serverZip -Entries @{
-    'server_plugins/SailwindHeraldChat.ServerPlugin.dll'  = $serverDll
-    'server_plugins/SailwindHeraldChat.README.md'         = (Join-Path $repo 'README.md')
-    'server_plugins/SailwindHeraldChat.LICENSE'           = (Join-Path $repo 'LICENSE')
+    'server_plugins/SailwindHeraldChat.ServerPlugin.dll'         = $serverDll
+    'server_plugins/SailwindHeraldChat.ServerPlugin.plugin.json' = $serverManifest
+    'server_plugins/SailwindHeraldChat.README.md'                = (Join-Path $repo 'README.md')
+    'server_plugins/SailwindHeraldChat.LICENSE'                  = (Join-Path $repo 'LICENSE')
 }
 
 Write-Host "Packaging complete."

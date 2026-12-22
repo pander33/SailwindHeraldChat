@@ -2,6 +2,15 @@
 
 All notable changes to **SailwindHeraldChat** will be documented in this file.
 
+## [0.1.2] - 2026-12-22
+
+### Changed
+- Migrated `SailwindHeraldChat.ServerPlugin` from legacy `ISailwindServerPlugin` v3 to `SailwindCoop.Server.Contracts` (`ServerPluginBase`, `IServerModEndpointV4`, API 1) with an explicit `SailwindHeraldChat.ServerPlugin.plugin.json` permission manifest (`WorldRead`, `ModNetwork`, `CustomCommands`, `FileStorage`).
+- Updated `Tools/pack.ps1` to bundle `SailwindHeraldChat.ServerPlugin.plugin.json` inside `SailwindHeraldChat-ServerPlugin-0.1.2.zip`.
+
+### Fixed
+- Removed the legacy `ver >= 2` gate in `ModBridge/CoopModBridge.cs` so official input capture (`SetInputCapture` / `GetExternalUiBlocks`), peer compatibility, and UI helpers bind directly on SailwindCoop Mod API ABI 1 without falling back to Harmony/reflection interop.
+
 ## [0.1.1] - 2026-12-18
 
 ### Fixed
