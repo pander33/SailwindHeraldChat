@@ -614,7 +614,9 @@ namespace HeraldClientSmoke
 
             string managedDir = Path.Combine(sailwindDir, "Sailwind_Data", "Managed");
             string bepCoreDir = Path.Combine(sailwindDir, "BepInEx", "core");
-            string coopDll = Path.Combine(sailwindDir, "BepInEx", "plugins", "SailwindCoop", "SailwindCoop.dll");
+            string coopDll = Environment.GetEnvironmentVariable("SAILWINDCOOP_DLL");
+            if (string.IsNullOrEmpty(coopDll))
+                coopDll = Path.Combine(sailwindDir, "BepInEx", "plugins", "SailwindCoop", "SailwindCoop.dll");
 
             using (var resolver = new DefaultAssemblyResolver())
             {
@@ -873,7 +875,7 @@ namespace SailwindCoop.ModApi
             new Dictionary<string, Action<uint, ushort, bool, byte[]>>();
         public static readonly List<string> SentLog = new List<string>();
 
-        public static int GetApiVersion() { return " + (includeV2 ? "2" : "1") + @"; }
+        public static int GetApiVersion() { return 1; }
         public static bool IsInSession() { return InSession; }
         public static byte GetTopology() { return ActiveTopology; }
 

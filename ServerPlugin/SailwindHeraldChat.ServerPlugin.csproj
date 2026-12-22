@@ -14,18 +14,20 @@
     <DebugType>portable</DebugType>
     <Deterministic>true</Deterministic>
 
-    <SailwindCoopServerDll Condition="'$(SailwindCoopServerDll)'=='' And Exists('$(MSBuildProjectDirectory)\..\..\SailwindCoop\Server\bin\Release\net10.0\SailwindCoop.Server.dll')">$(MSBuildProjectDirectory)\..\..\SailwindCoop\Server\bin\Release\net10.0\SailwindCoop.Server.dll</SailwindCoopServerDll>
-    <SailwindCoopServerDll Condition="'$(SailwindCoopServerDll)'==''">D:\SteamLibrary\steamapps\common\Sailwind\SailwindCoop\Server\bin\Release\net10.0\SailwindCoop.Server.dll</SailwindCoopServerDll>
+    <SailwindServerContractsDll Condition="'$(SailwindServerContractsDll)'=='' And Exists('$(MSBuildProjectDirectory)\..\..\SailwindCoop\ServerContracts\bin\Release\net10.0\SailwindCoop.Server.Contracts.dll')">$(MSBuildProjectDirectory)\..\..\SailwindCoop\ServerContracts\bin\Release\net10.0\SailwindCoop.Server.Contracts.dll</SailwindServerContractsDll>
+    <SailwindServerContractsDll Condition="'$(SailwindServerContractsDll)'=='' And Exists('$(MSBuildProjectDirectory)\..\..\SailwindCoop\Server\bin\Release\net10.0\SailwindCoop.Server.Contracts.dll')">$(MSBuildProjectDirectory)\..\..\SailwindCoop\Server\bin\Release\net10.0\SailwindCoop.Server.Contracts.dll</SailwindServerContractsDll>
+    <SailwindServerContractsDll Condition="'$(SailwindServerContractsDll)'==''">D:\SteamLibrary\steamapps\common\Sailwind\SailwindCoop\ServerContracts\bin\Release\net10.0\SailwindCoop.Server.Contracts.dll</SailwindServerContractsDll>
   </PropertyGroup>
 
   <ItemGroup>
     <Compile Include="HeraldChatServerPlugin.cs" />
     <Compile Include="..\Core\*.cs" LinkBase="Core" />
+    <None Update="SailwindHeraldChat.ServerPlugin.plugin.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
-    <Reference Include="SailwindCoop.Server">
-      <HintPath>$(SailwindCoopServerDll)</HintPath>
+    <Reference Include="SailwindCoop.Server.Contracts">
+      <HintPath>$(SailwindServerContractsDll)</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

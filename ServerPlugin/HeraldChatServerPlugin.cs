@@ -4,8 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
-using SailwindCoop.Net;
-using SailwindCoop.WorldServer;
+using SailwindCoop.Server.Contracts;
 using SailwindHeraldChat.Core;
 
 [assembly: InternalsVisibleTo("HeraldServerSmoke")]
@@ -13,14 +12,14 @@ using SailwindHeraldChat.Core;
 namespace SailwindHeraldChat.ServerPlugin;
 
 /// <summary>
-/// Authoritative Dedicated Server plugin for SailwindHeraldChat (ServerPlugin API v3).
+/// Authoritative Dedicated Server plugin for SailwindHeraldChat (SailwindCoop.Server.Contracts API 1).
 /// Hosts <see cref="HeraldChatEngine"/> inside the WorldServer process, persists config/history/status
-/// under the plugin data directory, subscribes to real-time <see cref="ISailwindServerCrewObserver"/>
+/// under the plugin data directory, subscribes to real-time <see cref="PlayerCrewChangedEvent"/>
 /// crew changes to scrub crew history immediately, verifies <c>strict_items</c> claims against the
 /// authoritative world item database, limits history-request bandwidth, and exposes <c>say</c>,
 /// <c>chat</c>, and <c>herald</c> admin commands.
 /// </summary>
-public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEndpoint, ISailwindServerCrewObserver
+public sealed class HeraldChatServerPlugin : ServerPluginBase, IServerModEndpointV4
 {
     public const string StatusFileName = "herald_chat.status.json";
 
@@ -37,7 +36,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
     private readonly HashSet<Guid> _distinctCrewsScratch = new();
     private readonly List<Guid> _resyncPlayerIdsScratch = new();
 
-    private ISailwindServerContext? _ctx;
+    private IPluginContext? _ctx;
     private uint _modId;
     private string _dataDir = "";
     private string _configPath = "";
@@ -52,19 +51,27 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
 
     internal Func<long> UtcNowMsProvider = () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-    public int TargetServerPluginApiVersion => 3;
-    public string PluginGuid => HeraldProtocol.ModGuid;
-    public string DisplayName => "Sailwind Herald Chat Server Plugin";
-    public string Version => "0.1.1";
-
-    public void Initialize(ISailwindServerContext context)
+    public override PluginMetadata Metadata { get; } = new PluginMetadata
     {
-        ISailwindServerContext ctx = context ?? throw new ArgumentNullException(nameof(context));
+        Guid = HeraldProtocol.ModGuid,
+        DisplayName = "Sailwind Herald Chat Server Plugin",
+        Version = "0.1.1",
+        ApiVersion = PluginMetadata.CurrentApiVersion,
+        RequestedPermissions =
+            PluginPermission.WorldRead |
+            PluginPermission.ModNetwork |
+            PluginPermission.CustomCommands |
+            PluginPermission.FileStorage,
+    };
+
+    public override void OnLoad(IPluginContext context)
+    {
+        IPluginContext ctx = context ?? throw new ArgumentNullException(nameof(context));
         lock (_pluginLock)
         {
             _ctx = ctx;
-            _modId = ModIdHasher.ComputeModId(HeraldProtocol.ModGuid);
-            _dataDir = ctx.World.GetPluginDataDirectory();
+            _modId = ctx.ModNet.ComputeModId(HeraldProtocol.ModGuid);
+            _dataDir = ctx.Storage.GetDataDirectory();
             if (string.IsNullOrWhiteSpace(_dataDir))
                 _dataDir = Path.Combine(AppContext.BaseDirectory, "plugin_data", "herald_chat");
 
@@ -80,19 +87,25 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             _lastHistoryReqMsByPlayerId.Clear();
 
             SyncCrewStateAndFlagsLocked(isInitialSeed: true, resyncChangedPeers: false, excludeNetId: 0u);
-            ctx.RegisterModEndpoint(HeraldProtocol.ModGuid, HeraldProtocol.SchemaVersion, this);
+            ctx.ModNet.RegisterEndpoint(HeraldProtocol.ModGuid, HeraldProtocol.SchemaVersion, this);
+            ctx.Commands.RegisterCommand("say", (_, args) => HandleSayCommand(args), "say <text>", "Broadcast a system Herald chat message");
+            ctx.Commands.RegisterCommand("chat", (cmd, args) => HandleChatCommand(cmd, args), "chat [status|history [n]|clear|reload]", "Manage Herald chat", "herald");
+            ctx.Events.Subscribe<PeerJoinedEvent>(OnPeerJoinedEvent, ContractEventPriority.Monitor);
+            ctx.Events.Subscribe<PeerLeftEvent>(OnPeerLeftEvent, ContractEventPriority.Monitor);
+            ctx.Events.Subscribe<PlayerCrewChangedEvent>(OnPlayerCrewChangedEvent, ContractEventPriority.Monitor);
+            ctx.Scheduler.RunEvery(250, dt => OnServerTick(ctx.World.CurrentServerTick, dt));
 
             _statusDirty = true;
             WriteStatusSnapshotLocked();
-            ctx.LogInfo("[HeraldChat] Initialized dataDir=" + _dataDir +
-                        " policy=" + _config.NormalizedChatPolicy +
-                        " strictVerify=" + _config.StrictVerifyServerItems +
-                        " entries=" + _engine.EntryCount);
+            ctx.Logger.Info("[HeraldChat] Initialized dataDir=" + _dataDir +
+                            " policy=" + _config.NormalizedChatPolicy +
+                            " strictVerify=" + _config.StrictVerifyServerItems +
+                            " entries=" + _engine.EntryCount);
             LogStrictAllowlistWarningIfNeededLocked();
         }
     }
 
-    public void Shutdown()
+    public override void OnStop()
     {
         lock (_pluginLock)
         {
@@ -101,7 +114,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         }
     }
 
-    public void OnServerTick(long serverTick, double deltaSeconds)
+    internal void OnServerTick(long serverTick, double deltaSeconds)
     {
         _ = serverTick;
         lock (_pluginLock)
@@ -132,11 +145,9 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         }
     }
 
-    public ModHookVerdict OnPeerAuthenticating(PeerAuthContext auth)
-        => ModHookVerdict.Allow();
-
-    public void OnPeerJoined(PeerSessionSnapshot peer)
+    private void OnPeerJoinedEvent(PeerJoinedEvent ev)
     {
+        PeerSnapshot? peer = ev?.Peer;
         if (peer == null) return;
         lock (_pluginLock)
         {
@@ -149,10 +160,9 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         }
     }
 
-    public void OnPeerLeft(PeerSessionSnapshot peer, string reason)
+    private void OnPeerLeftEvent(PeerLeftEvent ev)
     {
-        _ = reason;
-        if (peer == null) return;
+        if (ev?.Peer == null) return;
         lock (_pluginLock)
         {
             if (_ctx == null || _engine == null) return;
@@ -160,7 +170,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         }
     }
 
-    public void OnPlayerCrewChanged(PlayerCrewChangedContext change)
+    private void OnPlayerCrewChangedEvent(PlayerCrewChangedEvent change)
     {
         if (change == null || change.PlayerId == Guid.Empty) return;
         lock (_pluginLock)
@@ -182,7 +192,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
                 return;
             }
 
-            IReadOnlyList<PeerSessionSnapshot> peers = _ctx.GetOnlinePeers();
+            IReadOnlyList<PeerSnapshot> peers = _ctx.World.GetOnlinePeers();
             for (int i = 0; i < peers.Count; i++)
             {
                 if (peers[i].PlayerId == change.PlayerId)
@@ -194,11 +204,11 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         }
     }
 
-    public void OnModPacket(PeerSessionSnapshot sender, ushort messageId, byte[] payload, bool reliable)
+    public void OnModPacket(PeerSnapshot sender, ushort messageId, byte[] payload, bool reliable)
     {
         _ = reliable;
         if (sender == null) return;
-        ISailwindServerContext? ctx;
+        IPluginContext? ctx;
         lock (_pluginLock)
         {
             ctx = _ctx;
@@ -222,50 +232,44 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             }
             catch (Exception e)
             {
-                ctx.LogWarning("[HeraldChat] Invalid packet msg#" + messageId +
-                               " from net#" + sender.NetId + ": " + e.Message);
+                ctx.Logger.Warning("[HeraldChat] Invalid packet msg#" + messageId +
+                                   " from net#" + sender.NetId + ": " + e.Message);
             }
         }
     }
 
-    public bool OnConsoleOrAdminCommand(AdminCommandContext cmd)
+    private string HandleSayCommand(string arguments)
     {
-        if (cmd == null) return false;
         lock (_pluginLock)
         {
-            if (_ctx == null || _engine == null) return false;
+            if (_ctx == null || _engine == null) return "Herald chat plugin is not initialized.";
 
-            string verb = (cmd.Command ?? "").Trim().ToLowerInvariant();
-            if (verb == "say")
-            {
-                string text = (cmd.Arguments ?? "").Trim();
-                if (text.Length == 0)
-                {
-                    cmd.Reply = "Usage: say <text>";
-                    return true;
-                }
+            string text = (arguments ?? "").Trim();
+            if (text.Length == 0)
+                return "Usage: say <text>";
 
-                long nowMs = UtcNowMsProvider();
-                ChatEntryDto entry = _engine.PostSystemMessage(text, _ctx.GameDay, _ctx.TimeOfDay, nowMs);
-                if (entry.MessageId == 0UL || string.IsNullOrEmpty(entry.Text))
-                {
-                    cmd.Reply = "Message is empty.";
-                    return true;
-                }
+            long nowMs = UtcNowMsProvider();
+            ChatEntryDto entry = _engine.PostSystemMessage(text, _ctx.World.GameDay, _ctx.World.TimeOfDay, nowMs);
+            if (entry.MessageId == 0UL || string.IsNullOrEmpty(entry.Text))
+                return "Message is empty.";
 
-                _statusDirty = true;
-                _ctx.LogInfo("[HeraldChat] [System] Harbormaster: " + entry.Text);
-                DeliverMessageToEligiblePeersLocked(entry, Guid.Empty, Pos3D.Invalid, senderNetId: 0u);
-                cmd.Reply = "Broadcasted Herald message #" + entry.MessageId + ": " + entry.Text;
-                return true;
-            }
+            _statusDirty = true;
+            _ctx.Logger.Info("[HeraldChat] [System] Harbormaster: " + entry.Text);
+            DeliverMessageToEligiblePeersLocked(entry, Guid.Empty, Pos3D.Invalid, senderNetId: 0u);
+            return "Broadcasted Herald message #" + entry.MessageId + ": " + entry.Text;
+        }
+    }
 
-            if (verb != "chat" && verb != "herald")
-                return false;
+    private string HandleChatCommand(string command, string arguments)
+    {
+        lock (_pluginLock)
+        {
+            if (_ctx == null || _engine == null) return "Herald chat plugin is not initialized.";
 
-            string[] sub = string.IsNullOrWhiteSpace(cmd.Arguments)
+            string verb = string.IsNullOrWhiteSpace(command) ? "chat" : command.Trim().ToLowerInvariant();
+            string[] sub = string.IsNullOrWhiteSpace(arguments)
                 ? Array.Empty<string>()
-                : cmd.Arguments.Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+                : arguments.Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
             string action = sub.Length > 0 ? sub[0].ToLowerInvariant() : "status";
             string param = sub.Length > 1 ? sub[1].Trim() : "";
 
@@ -273,17 +277,16 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             {
                 HeraldServerConfig cfg = _engine.ConfigSnapshot;
                 ChatPolicyFlags flags = _engine.GetPolicyFlags();
-                cmd.Reply = "Chat: enabled=" + cfg.ChatEnabled +
-                            " policy=" + cfg.NormalizedChatPolicy +
-                            " strictVerify=" + cfg.StrictVerifyServerItems +
-                            " inkPrefabs=" + cfg.InkPrefabIndices.Length +
-                            " totemPrefabs=" + cfg.TotemPrefabIndices.Length +
-                            " showRegion=" + cfg.ChatShowSenderRegion +
-                            " crewMode=" + cfg.NormalizedCrewMode +
-                            " allowCrew=" + ((flags & ChatPolicyFlags.AllowCrewChannel) != 0) +
-                            " entries=" + _engine.EntryCount +
-                            " lastId=" + _engine.LatestMessageId;
-                return true;
+                return "Chat: enabled=" + cfg.ChatEnabled +
+                       " policy=" + cfg.NormalizedChatPolicy +
+                       " strictVerify=" + cfg.StrictVerifyServerItems +
+                       " inkPrefabs=" + cfg.InkPrefabIndices.Length +
+                       " totemPrefabs=" + cfg.TotemPrefabIndices.Length +
+                       " showRegion=" + cfg.ChatShowSenderRegion +
+                       " crewMode=" + cfg.NormalizedCrewMode +
+                       " allowCrew=" + ((flags & ChatPolicyFlags.AllowCrewChannel) != 0) +
+                       " entries=" + _engine.EntryCount +
+                       " lastId=" + _engine.LatestMessageId;
             }
 
             if (action == "history")
@@ -295,10 +298,9 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
                     n = Math.Max(1, Math.Min(50, parsed));
                 }
                 string[] lines = _engine.GetRecentSummaryLines(n);
-                cmd.Reply = lines.Length == 0
+                return lines.Length == 0
                     ? "Chat history is empty."
                     : "Chat history (" + lines.Length + "):\n  " + string.Join("\n  ", lines);
-                return true;
             }
 
             if (action == "clear")
@@ -308,17 +310,14 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
                 _statusDirty = true;
                 BroadcastHistoryToAllOnlinePeersLocked();
                 WriteStatusSnapshotLocked();
-                cmd.Reply = "Cleared Herald chat history.";
-                return true;
+                return "Cleared Herald chat history.";
             }
 
             if (action == "reload")
             {
                 if (!HeraldServerConfig.TryLoad(_configPath, out HeraldServerConfig? reloaded, out string loadErr) || reloaded == null)
-                {
-                    cmd.Reply = "Failed to reload Herald chat config (keeping current settings): " + loadErr;
-                    return true;
-                }
+                    return "Failed to reload Herald chat config (keeping current settings): " + loadErr;
+
                 _config = reloaded;
                 _engine.UpdateConfig(_config);
                 SyncCrewStateAndFlagsLocked(isInitialSeed: false, resyncChangedPeers: false, excludeNetId: 0u);
@@ -326,21 +325,14 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
                 BroadcastHistoryToAllOnlinePeersLocked();
                 WriteStatusSnapshotLocked();
                 LogStrictAllowlistWarningIfNeededLocked();
-                cmd.Reply = "Reloaded Herald chat config (policy=" + _config.NormalizedChatPolicy +
-                            ", enabled=" + _config.ChatEnabled +
-                            ", strictVerify=" + _config.StrictVerifyServerItems + ").";
-                return true;
+                return "Reloaded Herald chat config (policy=" + _config.NormalizedChatPolicy +
+                       ", enabled=" + _config.ChatEnabled +
+                       ", strictVerify=" + _config.StrictVerifyServerItems + ").";
             }
 
-            cmd.Reply = "Usage: " + verb + " [status|history [n]|clear|reload]";
-            return true;
+            return "Usage: " + verb + " [status|history [n]|clear|reload]";
         }
     }
-
-    public ModHookVerdict OnBeforeEconomyOp(EconomyOpHookContext op) => ModHookVerdict.Allow();
-    public ModHookVerdict OnBeforeItemOp(ItemOpHookContext op) => ModHookVerdict.Allow();
-    public ModHookVerdict OnBeforeModStateWrite(ModStateWriteHookContext write) => ModHookVerdict.Allow();
-    public ModHookVerdict OnBeforeModPacketRelay(ModPacketRelayHookContext packet) => ModHookVerdict.Allow();
 
     private bool CanProcessHistoryRequestLocked(Guid playerId, long nowMs)
     {
@@ -367,7 +359,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         return true;
     }
 
-    private void HandleChatSendLocked(PeerSessionSnapshot sender, byte[] payload)
+    private void HandleChatSendLocked(PeerSnapshot sender, byte[] payload)
     {
         if (_ctx == null || _engine == null) return;
 
@@ -377,8 +369,8 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             VerifyStrictItemsOnServerLocked(sender, req);
         Guid senderCrewId = ResolvePlayerCrewIdLocked(sender.PlayerId);
         Pos3D senderPos = new Pos3D(sender.RealX, sender.RealY, sender.RealZ);
-        int gameDay = _ctx.GameDay;
-        float tod = _ctx.TimeOfDay;
+        int gameDay = _ctx.World.GameDay;
+        float tod = _ctx.World.TimeOfDay;
 
         if (!_engine.TrySubmitPlayerMessage(
                 sender.PlayerId,
@@ -408,13 +400,13 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
                 },
             };
             byte[] noticeBytes = HeraldProtocol.EncodeChatDeliver(noticeMsg);
-            _ctx.SendModPacketToPeer(sender.NetId, _modId, HeraldProtocol.MsgChatDeliver, noticeBytes, reliable: true);
+            _ctx.ModNet.SendToPeer(sender.NetId, _modId, HeraldProtocol.MsgChatDeliver, noticeBytes, reliable: true);
             return;
         }
 
         _statusDirty = true;
         string channelTag = ((ChatChannel)entry.Channel).ToString();
-        _ctx.LogInfo("[HeraldChat] [" + channelTag + "] " + entry.SenderName + ": " + entry.Text);
+        _ctx.Logger.Info("[HeraldChat] [" + channelTag + "] " + entry.SenderName + ": " + entry.Text);
         DeliverMessageToEligiblePeersLocked(entry, scopedCrewId, senderPos, sender.NetId);
     }
 
@@ -428,13 +420,13 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             Entry = entry,
         });
 
-        IReadOnlyList<PeerSessionSnapshot> peers = _ctx.GetOnlinePeers();
+        IReadOnlyList<PeerSnapshot> peers = _ctx.World.GetOnlinePeers();
         ChatChannel ch = (ChatChannel)entry.Channel;
 
         if (ch == ChatChannel.Global || ch == ChatChannel.System)
         {
             for (int i = 0; i < peers.Count; i++)
-                _ctx.SendModPacketToPeer(peers[i].NetId, _modId, HeraldProtocol.MsgChatDeliver, deliverBytes, reliable: true);
+                _ctx.ModNet.SendToPeer(peers[i].NetId, _modId, HeraldProtocol.MsgChatDeliver, deliverBytes, reliable: true);
             return;
         }
 
@@ -444,11 +436,11 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             Dictionary<Guid, Guid> crewByPlayer = BuildPlayerCrewMapLocked();
             for (int i = 0; i < peers.Count; i++)
             {
-                PeerSessionSnapshot target = peers[i];
+                PeerSnapshot target = peers[i];
                 if (crewByPlayer.TryGetValue(target.PlayerId, out Guid targetCrew) &&
                     targetCrew == scopedCrewId)
                 {
-                    _ctx.SendModPacketToPeer(target.NetId, _modId, HeraldProtocol.MsgChatDeliver, deliverBytes, reliable: true);
+                    _ctx.ModNet.SendToPeer(target.NetId, _modId, HeraldProtocol.MsgChatDeliver, deliverBytes, reliable: true);
                 }
             }
             return;
@@ -460,7 +452,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             ChatRegionKind senderRegion = (ChatRegionKind)entry.SenderRegion;
             for (int i = 0; i < peers.Count; i++)
             {
-                PeerSessionSnapshot target = peers[i];
+                PeerSnapshot target = peers[i];
                 if (target.NetId == senderNetId ||
                     HeraldChatEngine.IsRegionMessageVisibleTo(
                         senderPos,
@@ -468,13 +460,13 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
                         senderRegion,
                         new Pos3D(target.RealX, target.RealY, target.RealZ)))
                 {
-                    _ctx.SendModPacketToPeer(target.NetId, _modId, HeraldProtocol.MsgChatDeliver, deliverBytes, reliable: true);
+                    _ctx.ModNet.SendToPeer(target.NetId, _modId, HeraldProtocol.MsgChatDeliver, deliverBytes, reliable: true);
                 }
             }
         }
     }
 
-    private void SendHistoryToPeerLocked(PeerSessionSnapshot peer, HistoryRequestMsg? reqOverride)
+    private void SendHistoryToPeerLocked(PeerSnapshot peer, HistoryRequestMsg? reqOverride)
     {
         if (_ctx == null || _engine == null || peer == null) return;
 
@@ -495,13 +487,13 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             ChatHistoryMsg.MaxEntries,
             minCrewMessageId: crewJoinFloor);
         byte[] bytes = HeraldProtocol.EncodeChatHistory(hist);
-        _ctx.SendModPacketToPeer(peer.NetId, _modId, HeraldProtocol.MsgChatHistory, bytes, reliable: true);
+        _ctx.ModNet.SendToPeer(peer.NetId, _modId, HeraldProtocol.MsgChatHistory, bytes, reliable: true);
     }
 
     private void BroadcastHistoryToAllOnlinePeersLocked(uint excludeNetId = 0u)
     {
         if (_ctx == null) return;
-        IReadOnlyList<PeerSessionSnapshot> peers = _ctx.GetOnlinePeers();
+        IReadOnlyList<PeerSnapshot> peers = _ctx.World.GetOnlinePeers();
         for (int i = 0; i < peers.Count; i++)
         {
             if (excludeNetId != 0u && peers[i].NetId == excludeNetId)
@@ -514,13 +506,13 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
     {
         if (_ctx == null || _engine == null) return;
 
-        IReadOnlyList<PlayerWorldSnapshot> players = _ctx.World.GetPlayers(includeOffline: true);
+        IReadOnlyList<PlayerSnapshot> players = _ctx.World.GetPlayers(includeOffline: true);
         _distinctCrewsScratch.Clear();
         _resyncPlayerIdsScratch.Clear();
 
         for (int i = 0; i < players.Count; i++)
         {
-            PlayerWorldSnapshot p = players[i];
+            PlayerSnapshot p = players[i];
             if (p.CrewId != Guid.Empty)
                 _distinctCrewsScratch.Add(p.CrewId);
 
@@ -550,17 +542,17 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
 
         if (_resyncPlayerIdsScratch.Count == 0) return;
 
-        IReadOnlyList<PeerSessionSnapshot> peers = _ctx.GetOnlinePeers();
+        IReadOnlyList<PeerSnapshot> peers = _ctx.World.GetOnlinePeers();
         for (int i = 0; i < peers.Count; i++)
         {
-            PeerSessionSnapshot peer = peers[i];
+            PeerSnapshot peer = peers[i];
             if (excludeNetId != 0u && peer.NetId == excludeNetId) continue;
             if (_resyncPlayerIdsScratch.Contains(peer.PlayerId))
                 SendHistoryToPeerLocked(peer, reqOverride: null);
         }
     }
 
-    private bool RefreshDynamicCrewPolicyLocked(IReadOnlyList<PlayerWorldSnapshot>? cachedPlayers = null)
+    private bool RefreshDynamicCrewPolicyLocked(IReadOnlyList<PlayerSnapshot>? cachedPlayers = null)
     {
         if (_ctx == null || _engine == null) return false;
         if (!string.Equals(_config.NormalizedCrewMode, HeraldServerConfig.CrewModeAuto, StringComparison.Ordinal))
@@ -575,7 +567,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         {
             if (cachedPlayers == null)
             {
-                IReadOnlyList<PlayerWorldSnapshot> players = _ctx.World.GetPlayers(includeOffline: true);
+                IReadOnlyList<PlayerSnapshot> players = _ctx.World.GetPlayers(includeOffline: true);
                 _distinctCrewsScratch.Clear();
                 for (int i = 0; i < players.Count; i++)
                 {
@@ -594,12 +586,12 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
                 bool anyExplicitTeam = false;
                 try
                 {
-                    EconomyWorldSnapshot econ = _ctx.World.GetEconomySnapshot();
+                    EconomySnapshot econ = _ctx.World.GetEconomySnapshot();
                     if (econ != null && econ.Crews != null)
                     {
                         for (int i = 0; i < econ.Crews.Length; i++)
                         {
-                            CrewWorldSnapshot cr = econ.Crews[i];
+                            CrewSnapshot cr = econ.Crews[i];
                             if (cr == null || cr.IsGlobalSingleCrew) continue;
                             nonGlobalCrewsCount++;
                             if (cr.IsExplicitTeam)
@@ -626,12 +618,12 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             _config.StrictVerifyServerItems &&
             (_config.InkPrefabIndices.Length == 0 || _config.TotemPrefabIndices.Length == 0))
         {
-            _ctx.LogWarning("[HeraldChat] strict_items + strictVerifyServerItems is active with empty inkPrefabIndices/totemPrefabIndices; " +
-                            "server verifies distinct nearby non-tombstone items, but configure prefab allowlists to enforce exact Ink Set / Totem types.");
+            _ctx.Logger.Warning("[HeraldChat] strict_items + strictVerifyServerItems is active with empty inkPrefabIndices/totemPrefabIndices; " +
+                                "server verifies distinct nearby non-tombstone items, but configure prefab allowlists to enforce exact Ink Set / Totem types.");
         }
     }
 
-    private void VerifyStrictItemsOnServerLocked(PeerSessionSnapshot sender, ChatSendMsg req)
+    private void VerifyStrictItemsOnServerLocked(PeerSnapshot sender, ChatSendMsg req)
     {
         if (_ctx == null || _engine == null || req == null) return;
         HeraldServerConfig cfg = _engine.ConfigSnapshot;
@@ -648,8 +640,8 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         if (!claimedInk && !claimedTotem)
             return;
 
-        IReadOnlyList<ItemWorldSnapshot>? nearbyItems = null;
-        IReadOnlyList<ItemWorldSnapshot> GetNearby()
+        IReadOnlyList<ItemSnapshot>? nearbyItems = null;
+        IReadOnlyList<ItemSnapshot> GetNearby()
         {
             if (nearbyItems == null)
                 nearbyItems = _ctx.World.GetNearbyItems(sender.PlayerId, ServerTotemVerifyRadiusMeters);
@@ -662,7 +654,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         {
             if (req.InkItemId != 0u)
             {
-                if (_ctx.World.TryGetItem(req.InkItemId, out ItemWorldSnapshot inkItem) &&
+                if (_ctx.World.TryGetItem(req.InkItemId, out ItemSnapshot inkItem) &&
                     IsItemAccessibleToSender(sender, inkItem, ServerInkVerifyRadiusMeters, requireAliveHealth: false) &&
                     MatchesPrefabAllowlist(inkItem.PrefabIndex, cfg.InkPrefabIndices))
                 {
@@ -684,7 +676,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             if (req.TotemItemId != 0u)
             {
                 if (req.TotemItemId != matchedInkItemId &&
-                    _ctx.World.TryGetItem(req.TotemItemId, out ItemWorldSnapshot totemItem) &&
+                    _ctx.World.TryGetItem(req.TotemItemId, out ItemSnapshot totemItem) &&
                     IsItemAccessibleToSender(sender, totemItem, ServerTotemVerifyRadiusMeters, requireAliveHealth: true) &&
                     MatchesPrefabAllowlist(totemItem.PrefabIndex, cfg.TotemPrefabIndices))
                 {
@@ -705,8 +697,8 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
     }
 
     private static bool TryFindMatchingNearbyItem(
-        PeerSessionSnapshot sender,
-        IReadOnlyList<ItemWorldSnapshot> nearby,
+        PeerSnapshot sender,
+        IReadOnlyList<ItemSnapshot> nearby,
         float maxRadiusMeters,
         bool requireAliveHealth,
         int[] prefabAllowlist,
@@ -715,7 +707,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
     {
         for (int i = 0; i < nearby.Count; i++)
         {
-            ItemWorldSnapshot item = nearby[i];
+            ItemSnapshot item = nearby[i];
             if (item == null || (excludeItemId != 0u && item.ItemId == excludeItemId))
                 continue;
             if (IsItemAccessibleToSender(sender, item, maxRadiusMeters, requireAliveHealth) &&
@@ -730,18 +722,18 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
     }
 
     private static bool IsItemAccessibleToSender(
-        PeerSessionSnapshot sender,
-        ItemWorldSnapshot? item,
+        PeerSnapshot sender,
+        ItemSnapshot? item,
         float maxRadiusMeters,
         bool requireAliveHealth)
     {
-        if (item == null || item.ItemId == 0u || item.Placement == ItemPlacementKind.Tombstone)
+        if (item == null || item.ItemId == 0u || item.Placement == ContractItemPlacementKind.Tombstone)
             return false;
         if (requireAliveHealth && !(item.Health > -1f))
             return false;
         if (item.HolderPlayerId != Guid.Empty ||
-            item.Placement == ItemPlacementKind.PlayerHand ||
-            item.Placement == ItemPlacementKind.PlayerBelt)
+            item.Placement == ContractItemPlacementKind.PlayerHand ||
+            item.Placement == ContractItemPlacementKind.PlayerBelt)
         {
             return item.HolderPlayerId == sender.PlayerId;
         }
@@ -777,7 +769,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
     private Guid ResolvePlayerCrewIdLocked(Guid playerId)
     {
         if (_ctx == null || playerId == Guid.Empty) return Guid.Empty;
-        IReadOnlyList<PlayerWorldSnapshot> players = _ctx.World.GetPlayers(includeOffline: false);
+        IReadOnlyList<PlayerSnapshot> players = _ctx.World.GetPlayers(includeOffline: false);
         for (int i = 0; i < players.Count; i++)
         {
             if (players[i].PlayerId == playerId)
@@ -790,7 +782,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
     {
         var map = new Dictionary<Guid, Guid>();
         if (_ctx == null) return map;
-        IReadOnlyList<PlayerWorldSnapshot> players = _ctx.World.GetPlayers(includeOffline: false);
+        IReadOnlyList<PlayerSnapshot> players = _ctx.World.GetPlayers(includeOffline: false);
         for (int i = 0; i < players.Count; i++)
             map[players[i].PlayerId] = players[i].CrewId;
         return map;
@@ -807,7 +799,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
             var map = new Dictionary<string, object>(14, StringComparer.Ordinal)
             {
                 { "pluginGuid", HeraldProtocol.ModGuid },
-                { "version", Version },
+                { "version", Metadata.Version },
                 { "enabled", cfg.ChatEnabled },
                 { "policy", cfg.NormalizedChatPolicy },
                 { "strictVerifyServerItems", cfg.StrictVerifyServerItems },
@@ -818,7 +810,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
                 { "allowCrewChannel", (flags & ChatPolicyFlags.AllowCrewChannel) != 0 },
                 { "entryCount", _engine.EntryCount },
                 { "latestMessageId", _engine.LatestMessageId },
-                { "onlinePeers", _ctx.GetOnlinePeers().Count },
+                { "onlinePeers", _ctx.World.GetOnlinePeers().Count },
                 { "updatedUtc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
             };
             byte[] bytes = Encoding.UTF8.GetBytes(MiniJson.SerializeObject(map, pretty: true));
@@ -827,7 +819,7 @@ public sealed class HeraldChatServerPlugin : ISailwindServerPlugin, IServerModEn
         }
         catch (Exception e)
         {
-            _ctx.LogWarning("[HeraldChat] Could not write status snapshot: " + e.Message);
+            _ctx.Logger.Warning("[HeraldChat] Could not write status snapshot: " + e.Message);
         }
     }
 }

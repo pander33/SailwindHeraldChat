@@ -1,0 +1,13 @@
+{
+  "guid": "com.pander33.sailwind.heraldchat",
+  "displayName": "Sailwind Herald Chat Server Plugin",
+  "version": "0.1.1",
+  "apiVersion": 1,
+  "permissions": [
+    "WorldRead",
+    "ModNetwork",
+    "CustomCommands",
+    "FileStorage"
+  ],
+  "dependencies": []
+}

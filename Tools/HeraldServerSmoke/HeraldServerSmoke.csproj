@@ -28,6 +28,9 @@
     <Reference Include="SailwindCoop.Server.Contracts" Condition="Exists('$(SailwindCoopServerContractsDll)')">
       <HintPath>$(SailwindCoopServerContractsDll)</HintPath>
     </Reference>
+    <Reference Include="LiteNetLib" Condition="Exists('$(SailwindCoopServerDir)\LiteNetLib.dll')">
+      <HintPath>$(SailwindCoopServerDir)\LiteNetLib.dll</HintPath>
+    </Reference>
   </ItemGroup>
 
 </Project>
