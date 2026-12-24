@@ -25,6 +25,9 @@ namespace SailwindHeraldChat.Core
 
         public static bool IsOwnPrefab(int prefab, bool marker) => marker && prefab == Prefab;
 
+        public static bool HoldsRollLease(bool exactItem, bool exactHand, bool currentlyHeld, bool playing, bool loading) =>
+            exactItem && exactHand && currentlyHeld && playing && !loading;
+
         public static int NextChannelTab(int current, bool allowCrew, bool reverse)
         {
             int count = allowCrew ? 3 : 2;

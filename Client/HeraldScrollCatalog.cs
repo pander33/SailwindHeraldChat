@@ -192,10 +192,10 @@ namespace SailwindHeraldChat.Client
             if (!IsScroll(scroll) || !HeraldScrollAssets.TryGetScrollParts(scroll, out Renderer page,
                 out GameObject up, out GameObject down, out MeshFilter filter, out _, out Mesh closedMesh) ||
                 !page || !filter || !closedMesh || !up || !down) return false;
-            page.enabled = false;
-            filter.sharedMesh = closedMesh;
-            up.SetActive(false);
-            down.SetActive(false);
+            if (page.enabled) page.enabled = false;
+            if (filter.sharedMesh != closedMesh) filter.sharedMesh = closedMesh;
+            if (up.activeSelf) up.SetActive(false);
+            if (down.activeSelf) down.SetActive(false);
             return true;
         }
 

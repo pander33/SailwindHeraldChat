@@ -93,6 +93,13 @@ namespace HeraldClientSmoke
                 HeraldScrollContent.NextChannelTab(0, false, true) == 1 &&
                 HeraldScrollContent.NextChannelTab(1, false, false) == 0,
                 "wheel cycles both directions and never selects an unavailable crew channel");
+            Assert(HeraldScrollContent.HoldsRollLease(true, true, true, true, false) &&
+                !HeraldScrollContent.HoldsRollLease(false, true, true, true, false) &&
+                !HeraldScrollContent.HoldsRollLease(true, false, true, true, false) &&
+                !HeraldScrollContent.HoldsRollLease(true, true, false, true, false) &&
+                !HeraldScrollContent.HoldsRollLease(true, true, true, false, false) &&
+                !HeraldScrollContent.HoldsRollLease(true, true, true, true, true),
+                "rolled lease only applies to exact live item in exact hand; dropped/replaced/loading item loses lease");
             bool notified = false, committed = true;
             HeraldScrollContent.NotifyAfterCommit(() => throw new InvalidOperationException("broken UI"), _ => notified = true);
             Assert(committed && notified, "throwing cosmetic notification cannot cause a committed grant to roll back");
@@ -721,7 +728,7 @@ namespace HeraldClientSmoke
                         x.OpCode.Code == Mono.Cecil.Cil.Code.Ldfld && x.Operand is FieldReference field &&
                         field.Name == "_rmbConsumedScrollId"),
                         "The native toggle must consume duplicate RMB input in the same frame");
-                    var roll = toggle.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "RollClosed");
+                    var roll = toggle.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "BeginRolledHeld");
                     var close = toggle.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "CloseNativePage");
                     Assert(roll.Offset > close.Offset && toggle.Body.ExceptionHandlers.Any(h =>
                         h.HandlerType == Mono.Cecil.Cil.ExceptionHandlerType.Finally && h.HandlerStart.Offset <= roll.Offset &&
@@ -746,6 +753,25 @@ namespace HeraldClientSmoke
                         !tickNative.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "GetKeyDown" &&
                             i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4 && (int)i.Previous.Operand == 9),
                         "Tab does not cycle channels even during composition");
+                    var projection = FindTypeBySimpleName(modAsm, "HeraldScrollCoopProjection");
+                    var afterApplyProjection = projection.Methods.Single(m => m.Name == "AfterApply");
+                    Assert(afterApplyProjection.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "ReassertRolledHeld") &&
+                        !afterApplyProjection.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "NotifyHeldChange"),
+                        "late accepted open state reasserts the local rolled geometry without a network feedback loop");
+                    Assert(projection.Methods.Single(m => m.Name == "AfterCapture").Body.Instructions.Any(i =>
+                        i.Operand is MethodReference called && called.Name == "OwnsRolledHeld"), "rolled capture uses the exact local lease");
+                    var beginRoll = controller.Methods.Single(m => m.Name == "BeginRolledHeld");
+                    Assert(beginRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "RollClosed") &&
+                        beginRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "PublishHeldScrollChange") &&
+                        controller.Methods.Single(m => m.Name == "TryOpenNativePage").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "PublishHeldScrollChange"),
+                        "local roll and successful unroll publish the existing reliable item state only at transition");
+                    foreach (string release in new[] { "OnScrollPickup", "OnScrollDrop", "Clear", "MaintainRolledHeld" })
+                        Assert(controller.Methods.Single(m => m.Name == release).Body.Instructions.Any(i =>
+                            i.Operand is MethodReference called && called.Name == "ClearRolledHeld"), release + " clears obsolete lease");
+                    Assert(controller.Methods.Single(m => m.Name == "LateTick").Body.Instructions.Any(i =>
+                        i.Operand is MethodReference called && called.Name == "MaintainRolledHeld") &&
+                        routeWheel.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_nextContinuousWheelAt"),
+                        "late-frame lease repair and bounded continuous scroll repeat are wired");
                     var recover = controller?.Methods.SingleOrDefault(x => x.Name == "EnsureNativePageOrClose");
                     var refresh = recover?.Body.Instructions.FirstOrDefault(x =>
                         x.Operand is MethodReference called && called.Name == "EnsurePresentation");

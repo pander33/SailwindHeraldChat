@@ -141,7 +141,7 @@ Scroll buttons and labels are in English, while messages support multiple script
 ## ⚙️ Advanced & Server Setup
 
 <details>
-<summary><strong>🔧 Client Settings (cursor key, sounds, solo notes)</strong></summary>
+<summary><strong>🔧 Client Settings (sounds, solo notes)</strong></summary>
 
 After launching Sailwind once with the mod installed, close the game and open:
 
