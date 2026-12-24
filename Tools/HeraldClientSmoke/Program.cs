@@ -77,6 +77,14 @@ namespace HeraldClientSmoke
             }
             Assert(HeraldScrollContent.ContentModeOffToast.Contains("unavailable") && HeraldScrollContent.ContentModeOffToast.Contains("World content mode is off") &&
                 !HeraldScrollContent.ContentModeOffToast.Contains("manual"), "unsupported network mode explains why the standalone item is unavailable; no manual fallback");
+            Assert(HeraldScrollContent.TryPlanLodRepair(0f, .69389840f, .16131360f, .07948480f,
+                    0f, 0f, -.01126480f, out float lodSize) && lodSize == .69389840f,
+                "zero-sized native closed-belt LOD uses the exact local mesh maximum axis");
+            Assert(!HeraldScrollContent.TryPlanLodRepair(.6938985f, .7f, .2f, .1f, 0f, 0f, 0f, out _) &&
+                !HeraldScrollContent.TryPlanLodRepair(0f, 0f, 0f, 0f, 0f, 0f, 0f, out _) &&
+                !HeraldScrollContent.TryPlanLodRepair(0f, float.NaN, .2f, .1f, 0f, 0f, 0f, out _) &&
+                !HeraldScrollContent.TryPlanLodRepair(0f, .7f, .2f, .1f, float.PositiveInfinity, 0f, 0f, out _),
+                "valid LOD retained; invalid/empty mesh geometry rejected");
             bool notified = false, committed = true;
             HeraldScrollContent.NotifyAfterCommit(() => throw new InvalidOperationException("broken UI"), _ => notified = true);
             Assert(committed && notified, "throwing cosmetic notification cannot cause a committed grant to roll back");
@@ -740,6 +748,12 @@ namespace HeraldClientSmoke
                     Assert(!Calls(catalogType, "SailwindCoop.ModBridge.CoopModBridge", "TryRequestConsumable"),
                         "network grants must originate at the WorldServer bootstrap");
                     var starterTick = catalogType.Methods.Single(m => m.Name == "Tick");
+                    var lodReady = starterTick.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "EnsureOwnLod");
+                    var insertBelt = starterTick.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "InsertItem");
+                    Assert(lodReady.Offset < insertBelt.Offset, "native LOD initialization must precede belt insertion");
+                    var harmonyPatches = FindTypeBySimpleName(modAsm, "HeraldHarmonyPatches");
+                    Assert(harmonyPatches.Methods.Single(m => m.Name == "PostShipItemAddLodGroup").Body.Instructions.Any(i =>
+                        i.Operand is MethodReference called && called.Name == "EnsureOwnLod"), "all native reconstruction paths repair own Herald LOD");
                     var committedNotice = starterTick.Body.Instructions.Single(i =>
                         i.Operand is MethodReference called && called.Name == "NotifyAfterCommit");
                     Assert(!starterTick.Body.ExceptionHandlers.Any(h =>
@@ -797,7 +811,7 @@ namespace HeraldClientSmoke
                     TypeDefinition shipItemType = FindType(gameAsm, "ShipItem");
                     Assert(HasMethod(shipItemType, "OnAltActivate", 0) &&
                            HasMethod(shipItemType, "OnItemClick", 1) &&
-                           HasMethod(shipItemType, "Awake", 0),
+                           HasMethod(shipItemType, "Awake", 0) && HasMethod(shipItemType, "AddLODGroup", 0),
                         "ShipItem expected members changed");
 
                     TypeDefinition inkType = FindType(gameAsm, "ShipItemInkSet");

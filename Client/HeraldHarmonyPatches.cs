@@ -55,6 +55,8 @@ namespace SailwindHeraldChat.Client
                 prefix: nameof(PreGoPointerButtonDown), postfix: nameof(PostGoPointerAltButtonDown));
             installed += TryPatch(harmony, log, ref total, typeof(InventoryHotkeys), "Update", Type.EmptyTypes,
                 prefix: nameof(PreInventoryHotkeysUpdate));
+            installed += TryPatch(harmony, log, ref total, typeof(ShipItem), "AddLODGroup", Type.EmptyTypes,
+                postfix: nameof(PostShipItemAddLodGroup));
             installed += TryPatch(harmony, log, ref total, typeof(ShipItem), "Awake", Type.EmptyTypes,
                 postfix: nameof(PostShipItemAwake));
             installed += TryPatch(harmony, log, ref total, typeof(StartMenu), "LateUpdate", Type.EmptyTypes,
@@ -135,6 +137,15 @@ namespace SailwindHeraldChat.Client
             catch (Exception e) { HeraldChatPlugin.Log?.LogError("Herald Scroll initialization: " + e.Message); }
             return false; // Never replace a custom page with tutorial instructions.
         }
+        private static void PostShipItemAddLodGroup(ShipItem __instance)
+        {
+            try
+            {
+                if (HeraldScrollCatalog.IsScroll(__instance)) HeraldScrollCatalog.EnsureOwnLod(__instance);
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("Herald Scroll LOD: " + e.Message); }
+        }
+
         private static void PostShipItemAwake(ShipItem __instance)
         {
             try { HeraldItemTracker.RegisterIfRelevant(__instance); }

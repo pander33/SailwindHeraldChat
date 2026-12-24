@@ -25,6 +25,22 @@ namespace SailwindHeraldChat.Core
 
         public static bool IsOwnPrefab(int prefab, bool marker) => marker && prefab == Prefab;
 
+        public static bool IsValidLodSize(float size) => size > 0f && !float.IsInfinity(size);
+
+        // Native LOD uses the maximum local mesh axis. A belt-hidden transform
+        // has scale zero, so world bounds cannot recover the physical mesh size.
+        public static bool TryPlanLodRepair(float currentSize, float x, float y, float z,
+            float cx, float cy, float cz, out float size)
+        {
+            size = 0f;
+            if (IsValidLodSize(currentSize) || !Finite(x) || !Finite(y) || !Finite(z) ||
+                x < 0f || y < 0f || z < 0f || !Finite(cx) || !Finite(cy) || !Finite(cz)) return false;
+            size = Math.Max(x, Math.Max(y, z));
+            return IsValidLodSize(size);
+        }
+
+        private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
         // Native LoadGame only replaces modData when the save actually has a
         // dictionary. A successful old-format load can retain the prior one.
         public static bool ClearRetainedMarkerAfterLoad(bool ranOriginal, bool sameDictionary) => ranOriginal && sameDictionary;

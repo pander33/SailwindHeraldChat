@@ -167,6 +167,26 @@ namespace SailwindHeraldChat.Client
             down.SetActive(false);
         }
 
+        // Native AddLODGroup derives bounds while reconstructed belt items may
+        // already be hidden at scale 0. Repair only our own invalid group from
+        // the pristine, closed local mesh; do not modify native LOD levels.
+        internal static bool EnsureOwnLod(ShipItem item)
+        {
+            if (!IsScroll(item)) return false;
+            var lod = item.GetComponent<LODGroup>();
+            if (!lod) return false;
+            if (HeraldScrollContent.IsValidLodSize(lod.size)) return true;
+            var mesh = Active?._closedMesh;
+            if (!mesh) return false;
+            Bounds bounds = mesh.bounds;
+            Vector3 size = bounds.size, center = bounds.center;
+            if (!HeraldScrollContent.TryPlanLodRepair(lod.size, size.x, size.y, size.z,
+                center.x, center.y, center.z, out float localSize)) return false;
+            lod.localReferencePoint = center;
+            lod.size = localSize;
+            return HeraldScrollContent.IsValidLodSize(lod.size);
+        }
+
         internal bool Initialize(ShipItemScroll scroll)
         {
             if (!IsScroll(scroll)) return true;
@@ -240,7 +260,8 @@ namespace SailwindHeraldChat.Client
             }
             if (!_soloPending)
             {
-                // Native ShipItem creates its proxy after an EndOfFrame. Until
+                // Native ShipItem creates its proxy and LOD in delayed stages.
+                // Wait for both, then place the fully initialized item. Until
                 // then this clone is unregistered, non-interactive, and not a
                 // saved entitlement. Never reserve or replace the player's slot.
                 _soloPending = UnityEngine.Object.Instantiate(_template, slot.transform.position, Quaternion.identity);
@@ -250,7 +271,7 @@ namespace SailwindHeraldChat.Client
             }
 
             var item = _soloPending.GetComponent<ShipItemScroll>();
-            if (!item || !item.itemRigidbodyC)
+            if (!item || !item.itemRigidbodyC || !EnsureOwnLod(item))
             {
                 if (Time.realtimeSinceStartup > _soloPendingUntil) { DisposePendingSolo(); _nextSoloAttempt = Time.realtimeSinceStartup + 2f; }
                 return;
