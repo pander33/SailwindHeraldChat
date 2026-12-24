@@ -254,12 +254,7 @@ namespace SailwindHeraldChat.Client
                         return false;
                 }
             }
-            if (__0 == InputName.Inventory && HeraldChatController.Active?.IsReadingInputActive == true &&
-                (UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Tab) || UnityEngine.Input.GetKeyUp(UnityEngine.KeyCode.Tab)))
-            {
-                __result = false;
-                return false;
-            }
+
             return true;
         }
 

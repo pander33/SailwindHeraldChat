@@ -187,6 +187,18 @@ namespace SailwindHeraldChat.Client
             return HeraldScrollContent.IsValidLodSize(lod.size);
         }
 
+        internal static bool RollClosed(ShipItemScroll scroll)
+        {
+            if (!IsScroll(scroll) || !HeraldScrollAssets.TryGetScrollParts(scroll, out Renderer page,
+                out GameObject up, out GameObject down, out MeshFilter filter, out _, out Mesh closedMesh) ||
+                !page || !filter || !closedMesh || !up || !down) return false;
+            page.enabled = false;
+            filter.sharedMesh = closedMesh;
+            up.SetActive(false);
+            down.SetActive(false);
+            return true;
+        }
+
         internal bool Initialize(ShipItemScroll scroll)
         {
             if (!IsScroll(scroll)) return true;

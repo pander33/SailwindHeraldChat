@@ -73,7 +73,7 @@ namespace SailwindHeraldChat.Client
         private int _rmbConsumedFrame = -1;
         private int _rmbConsumedScrollId;
         private int _overlayEnterConsumedFrame = -1;
-        private int _overlayTabConsumedFrame = -1;
+
         private int _wheelHandledThisFrame = -1;
         private GoPointer _cachedPointer;
 
@@ -106,7 +106,7 @@ namespace SailwindHeraldChat.Client
 
         public Func<bool> EnableSoundAlerts = () => true;
         public Func<bool> AllowSoloScrollNotes = () => true;
-        public Func<KeyCode> TogglePointerKey = () => KeyCode.F5;
+
 
         public HeraldChatModel Model => _model;
         internal HeraldNativePage NativePageForCoopProjection => _nativePage;
@@ -122,8 +122,11 @@ namespace SailwindHeraldChat.Client
             => Active != null && Active._rmbConsumedFrame == Time.frameCount;
 
         public bool TryHandleDeskAltActivate(GoPointer pointer)
-            => pointer != null && _deskScroll != null && pointer.GetPointedAtItem() == _deskScroll &&
-               TryHandleScrollAltActivate(_deskScroll);
+        {
+            if (pointer == null || !(pointer.GetPointedAtItem() is ShipItemScroll scroll) ||
+                scroll.held != null || (pointer.GetHeldItem() != null && !(pointer.GetHeldItem() is ShipItemInkSet))) return false;
+            return TryHandleScrollAltActivate(scroll);
+        }
 
         public HeraldChatController(CoopModBridge bridge, ManualLogSource log)
         {
@@ -134,7 +137,7 @@ namespace SailwindHeraldChat.Client
 
             _parchmentUi.ResolveCompositionAnchor = ResolveImeCandidateAnchor;
             _parchmentUi.TabSelected += OnOverlayTabSelected;
-            _parchmentUi.TabCycleRequested += OnOverlayTabCycleRequested;
+
             _parchmentUi.SubmitRequested += OnOverlaySubmitRequested;
             _parchmentUi.DraftChanged += OnOverlayDraftChanged;
             _parchmentUi.ComposingFocusChanged += OnOverlayFocusChanged;
@@ -213,11 +216,16 @@ namespace SailwindHeraldChat.Client
             {
                 _rmbConsumedFrame = Time.frameCount;
                 _rmbConsumedScrollId = scrollId;
-                CloseNativePage(PageCloseReason.RightClick);
+                // Desk reading is a visual lease: restore its latest accepted
+                // native state, never overwrite a remote owner's projection.
+                // A held local scroll really changes its own physical state.
+                bool rollHeld = _heldScroll == scroll && scroll.held != null && scroll.held.GetHeldItem() == scroll;
+                try { CloseNativePage(PageCloseReason.RightClick); }
+                finally { if (rollHeld) HeraldScrollCatalog.RollClosed(scroll); }
                 PlayParchmentLocalAndRemote();
                 return true;
             }
-            if (scroll.held == null || !IsGameplayUiClearForScrollInput() ||
+            if ((scroll.held == null && !IsDeskScrollInReach(scroll)) || !IsGameplayUiClearForScrollInput() ||
                 (!_model.ChatEnabled && _model.EntryCount == 0))
                 return false;
             if (!TryOpenNativePage(scroll, null, focusInput: false)) return false;
@@ -242,15 +250,27 @@ namespace SailwindHeraldChat.Client
                 !HeraldScrollCatalog.IsScroll(scroll) || !_nativePage.IsBoundTo(scroll) || !IsGameplayUiClearForScrollInput())
                 return false;
 
-            if (_wheelHandledThisFrame == Time.frameCount) return true;
+            // Pointer mode routes wheel via the actual page UV hit test; the
+            // native scroll callback must not consume the same gesture again.
+            if (!_pointerMode) RouteWheel(active: scroll, input: input, history: IsComposing);
+            return true;
+        }
+
+        private void RouteWheel(ShipItemScroll active, float input, bool history)
+        {
+            if (_wheelHandledThisFrame == Time.frameCount || Mathf.Abs(input) <= 0.001f) return;
             _wheelHandledThisFrame = Time.frameCount;
-            if (Mathf.Abs(input) > 0.001f && _parchmentUi.ScrollPage(Mathf.Sign(input)))
+            if (!history)
             {
-                if (!EnsureNativePageOrClose(scroll)) return true;
+                CycleVisibleChannel(reverse: input > 0f);
+                return;
+            }
+            if (_parchmentUi.ScrollPage(Mathf.Sign(input)))
+            {
+                if (!EnsureNativePageOrClose(active)) return;
                 _nativePage.BounceArrow(older: input > 0f);
                 PlayParchmentLocalAndRemote();
             }
-            return true;
         }
 
         public void Tick()
@@ -378,7 +398,7 @@ namespace SailwindHeraldChat.Client
         public void Dispose()
         {
             _parchmentUi.TabSelected -= OnOverlayTabSelected;
-            _parchmentUi.TabCycleRequested -= OnOverlayTabCycleRequested;
+
             _parchmentUi.SubmitRequested -= OnOverlaySubmitRequested;
             _parchmentUi.DraftChanged -= OnOverlayDraftChanged;
             _parchmentUi.ComposingFocusChanged -= OnOverlayFocusChanged;
@@ -1252,6 +1272,10 @@ namespace SailwindHeraldChat.Client
             }
 
             if (!EnsureNativePageOrClose(active)) return;
+            // Raw desktop RMB is needed while composing or owning the pointer:
+            // Harmony intentionally suppresses the native gameplay input then.
+            if ((OwnsPointerInput || IsComposing) && !GameState.VREnabled && Input.GetMouseButtonDown(1) && !_parchmentUi.ImeOwnsControls &&
+                TryHandleScrollAltActivate(active)) return;
             TickPointerMode(active);
             bool typing = IsComposing;
             if (typing != _lastOverlayInputFocused)
@@ -1270,6 +1294,16 @@ namespace SailwindHeraldChat.Client
             if (_activeUiTab == HeraldUiTab.Letters && !_model.AllowCrewChannel)
                 OnOverlayTabSelected(HeraldUiTab.World);
 
+            // History retains keyboard paging in reader/cursor/compose mode.
+            // IME candidate navigation has priority over page shortcuts.
+            if (!_parchmentUi.ImeOwnsControls)
+            {
+                if (Input.GetKeyDown(KeyCode.PageUp)) RouteWheel(active, 1f, history: true);
+                else if (Input.GetKeyDown(KeyCode.PageDown)) RouteWheel(active, -1f, history: true);
+                else if (typing && !_pointerMode && !GameState.VREnabled)
+                    RouteWheel(active, Input.GetAxis("Mouse ScrollWheel"), history: true);
+            }
+
             if (!typing)
             {
                 if (Input.GetKeyDown(KeyCode.Escape) && !ConsumedEscapeThisFrame && CanStartComposing())
@@ -1279,9 +1313,7 @@ namespace SailwindHeraldChat.Client
                     PlayParchmentLocalAndRemote();
                     return;
                 }
-                if (Input.GetKeyDown(KeyCode.PageUp)) TryHandleScrollWheel(active, 1f);
-                else if (Input.GetKeyDown(KeyCode.PageDown)) TryHandleScrollWheel(active, -1f);
-                else if (!_pointerMode && active == _deskScroll && !GameState.VREnabled)
+                if (!_pointerMode && active == _deskScroll && !GameState.VREnabled)
                 {
                     if (_cachedPointer == null)
                         _cachedPointer = UnityEngine.Object.FindObjectOfType<GoPointer>();
@@ -1295,15 +1327,7 @@ namespace SailwindHeraldChat.Client
                     }
                 }
 
-                if (Input.GetKeyDown(KeyCode.Tab) && _overlayTabConsumedFrame != Time.frameCount)
-                {
-                    bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-                    if (shift && _model.AllowCrewChannel)
-                        OnOverlayTabSelected(_activeUiTab == HeraldUiTab.Letters ? HeraldUiTab.World : HeraldUiTab.Letters);
-                    else
-                        OnOverlayTabCycleRequested(reverse: false);
-                }
-                else if ((Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) &&
+                if ((Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) &&
                          _overlayEnterConsumedFrame != Time.frameCount && CanStartComposing())
                 {
                     TryBeginComposing(now);
@@ -1332,12 +1356,10 @@ namespace SailwindHeraldChat.Client
             PublishInput(IsComposing);
         }
 
-        private KeyCode CurrentPointerKey => TogglePointerKey?.Invoke() ?? KeyCode.F5;
-
         private string FormatPointerHint()
         {
-            if (GameState.VREnabled || CurrentPointerKey == KeyCode.None) return "";
-            return _pointerMode ? CurrentPointerKey + " Look" : CurrentPointerKey + " Mouse";
+            if (GameState.VREnabled) return "";
+            return _pointerMode ? "MMB Look" : "MMB Cursor";
         }
 
         private Vector2? ResolveImeCandidateAnchor(Vector2 pageUv)
@@ -1354,13 +1376,7 @@ namespace SailwindHeraldChat.Client
                 return;
             }
 
-            KeyCode key = CurrentPointerKey;
-            if (key == KeyCode.None)
-            {
-                ReleasePointerMode();
-                return;
-            }
-            if (Input.GetKeyDown(key) && !_parchmentUi.ImeOwnsControls && CanStartComposing())
+            if (Input.GetMouseButtonDown(2) && !_parchmentUi.ImeOwnsControls && CanStartComposing())
             {
                 if (_pointerMode) ReleasePointerMode();
                 else AcquirePointerMode();
@@ -1401,7 +1417,7 @@ namespace SailwindHeraldChat.Client
                         TryBeginComposing(Time.unscaledTime);
                 }
             }
-            if (Mathf.Abs(wheel) > 0.001f) TryHandleScrollWheel(active, wheel);
+            if (Mathf.Abs(wheel) > 0.001f) RouteWheel(active, wheel, history: _parchmentUi.IsHistoryArea(uv) || IsComposing);
         }
 
         private void TryBeginComposing(float now)
@@ -1607,18 +1623,16 @@ namespace SailwindHeraldChat.Client
                 _draftsByTab[_activeUiTab] = _parchmentUi.CurrentDraft;
         }
 
-        private void OnOverlayTabCycleRequested(bool reverse)
+        private void CycleVisibleChannel(bool reverse)
         {
-            _overlayTabConsumedFrame = Time.frameCount;
-            int count = _model.AllowCrewChannel ? 3 : 2;
-            int current = Math.Min((int)_activeUiTab, count - 1);
-            int next = (current + (reverse ? count - 1 : 1)) % count;
+
+            int next = HeraldScrollContent.NextChannelTab((int)_activeUiTab, _model.AllowCrewChannel, reverse);
             OnOverlayTabSelected((HeraldUiTab)next);
         }
 
         private void OnOverlayTabSelected(HeraldUiTab tab)
         {
-            _overlayTabConsumedFrame = Time.frameCount;
+
             if (_activeUiTab == tab || (tab == HeraldUiTab.Letters && !_model.AllowCrewChannel)) return;
             SaveCurrentTabDraft();
             bool wasFocused = _parchmentUi.IsInputFocused || _lastOverlayInputFocused;

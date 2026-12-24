@@ -10,7 +10,7 @@ namespace SailwindHeraldChat.Client
     /// Unity 2019.1 InputField subclass tailored for Herald parchment composing:
     /// - Enter submits without inserting a newline.
     /// - Shift+Enter inserts a newline (bounded to prevent vertical flooding).
-    /// - Tab / Shift+Tab cycles Herald parchment tabs without inserting '\t' or moving UI focus.
+    /// - Tab is ignored by the composer; channel changes are routed by the scroll wheel.
     /// - Escape exits composing WITHOUT reverting the typed draft back to m_OriginalText.
     /// - FocusAtEnd defers activation until EventSystem.currentInputModule is ready (avoiding
     ///   1st-frame NRE) and moves the caret to the end AFTER Unity's OnFocus()->SelectAll().
@@ -24,7 +24,7 @@ namespace SailwindHeraldChat.Client
         private readonly Event _newlineSynthEvt = new Event { type = EventType.KeyDown, keyCode = KeyCode.None, character = '\n' };
         private int _activatedFrame = -1;
         private int _newlineConsumedFrame = -1;
-        private int _tabConsumedFrame = -1;
+
         private bool _suppressNotify;
         private bool _pendingFocusAtEnd;
         private bool _moveCaretToEndOnFocus;
@@ -51,7 +51,7 @@ namespace SailwindHeraldChat.Client
 
         public event Action SubmitPressed;
         public event Action EscapePressed;
-        public event Action<bool> TabPressed;
+
         public event Action<string> DraftChanged;
         public event Action<bool> FocusChanged;
 
@@ -196,17 +196,9 @@ namespace SailwindHeraldChat.Client
                         return;
                     }
 
-                    if (kc == KeyCode.Tab || ch == '\t')
-                    {
-                        if (CompositionOwnsControls) continue;
-                        if (kc == KeyCode.Tab && _tabConsumedFrame != Time.frameCount)
-                        {
-                            _tabConsumedFrame = Time.frameCount;
-                            TabPressed?.Invoke(shift);
-                        }
-                        continue;
-                    }
-
+                    // Tab is never a channel shortcut. Consume it only while
+                    // the composer owns input; native Tab otherwise stays untouched.
+                    if (kc == KeyCode.Tab || ch == '\t') continue;
                     if (kc == KeyCode.Return || kc == KeyCode.KeypadEnter)
                     {
                         if (_ime.BlocksSubmit(Time.frameCount))

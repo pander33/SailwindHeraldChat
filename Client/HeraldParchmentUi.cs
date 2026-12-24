@@ -210,7 +210,7 @@ namespace SailwindHeraldChat.Client
         private HeraldUiTab _cachedTargetDotTab = (HeraldUiTab)255;
 
         public event Action<HeraldUiTab> TabSelected;
-        public event Action<bool> TabCycleRequested;
+
         public event Action<string> SubmitRequested;
         public event Action<string> DraftChanged;
         public event Action<bool> ComposingFocusChanged;
@@ -254,6 +254,8 @@ namespace SailwindHeraldChat.Client
 
             return HeraldPageClickAction.None;
         }
+
+        public bool IsHistoryArea(Vector2 uv) => RectContainsUv(_feedViewportRect, uv) || RectContainsUv(_scrollbarTrackRect, uv);
 
         private bool RectContainsUv(RectTransform rect, Vector2 uv)
         {
@@ -504,8 +506,8 @@ namespace SailwindHeraldChat.Client
 
             string modeTag = string.IsNullOrEmpty(state.TransportLabel) ? "" : ("   ·   " + state.TransportLabel);
             string footer = IsEditing
-                ? "Enter Send  ·  Shift+Enter New line  ·  Tab Channel  ·  Esc Keep draft"
-                : "Enter Write  ·  Tab Channel  ·  Wheel History  ·  Esc Close";
+                ? "Enter Send  ·  Shift+Enter New line  ·  PgUp/PgDn History  ·  Esc Keep draft"
+                : "Enter Write  ·  Wheel Channel  ·  PgUp/PgDn History  ·  RMB Roll";
             if (!string.IsNullOrEmpty(state.PointerHint)) footer += "  ·  " + state.PointerHint;
             footer += modeTag;
             SetTextIfChanged(_footerHintText, ref _cachedFooter, footer);
@@ -904,7 +906,7 @@ namespace SailwindHeraldChat.Client
             _inputField.ResolveCompositionAnchor = ResolveImeCandidateAnchor;
             _inputField.SubmitPressed += HandleInputSubmit;
             _inputField.EscapePressed += HandleInputEscape;
-            _inputField.TabPressed += HandleInputTab;
+
             _inputField.DraftChanged += HandleInputDraftChanged;
             _inputField.FocusChanged += HandleInputFocusChanged;
 
@@ -1410,11 +1412,6 @@ namespace SailwindHeraldChat.Client
             UpdateComposerVisuals(focused: false);
             InputEscapeConsumed?.Invoke();
             ComposingFocusChanged?.Invoke(false);
-        }
-
-        private void HandleInputTab(bool reverse)
-        {
-            TabCycleRequested?.Invoke(reverse);
         }
 
         private void HandleInputDraftChanged(string draft)

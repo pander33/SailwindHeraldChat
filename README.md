@@ -39,7 +39,7 @@ Live testing is required for pickup, belt, drop, rejoin, restart, full belt, and
 
 ## ✨ Features
 
-- 📜 **No Floating Chat Boxes** — Messages render directly on the scroll's own page. Close Herald and the scroll returns to its blank parchment. Vanilla manuals are untouched in every mode.
+- 📜 **No Floating Chat Boxes** — Messages render directly on the scroll's own page. Right-click to physically roll up the parchment, then right-click again to reopen it. Vanilla manuals are untouched in every mode.
 - 🔴 **Unread Wax Seal & Alerts** — A pulsing red wax seal marks unread messages on nearby scrolls, paired with optional parchment rustle sounds.
 - 🌍 **World, Region & Crew Channels** — Broadcast across the whole sea, hail nearby sailors in your archipelago, or message your crew privately.
 - 🪶 **Hand or Desk Writing** — Right-click a scroll in your hand, or hold a purchased **Ink Set** and click a scroll resting on your desk.
@@ -82,7 +82,7 @@ Already installed? Jump straight in:
 ## ✉️ How to Chat
 
 1. **Open a scroll:** Pick up the Herald Scroll issued to your belt. **Right-click** to toggle chat. If the scroll is on a desk, hold a purchased **Ink Set** and click the scroll to start writing right away.
-2. **Pick a channel:** Press <kbd>Tab</kbd> to switch channels, or press <kbd>F5</kbd> on desktop to show your mouse cursor and click a tab on the scroll.
+2. **Pick a channel:** Roll the mouse wheel to cycle channels, or press the middle mouse button to show your cursor and click a tab.
 3. **Write and send:** Press <kbd>Enter</kbd> if you aren't already typing, check the destination shown above the writing area, type your message, and press <kbd>Enter</kbd> to send.
 
 ### 📡 Chat Channels
@@ -105,13 +105,13 @@ Already installed? Jump straight in:
 | --- | --- |
 | 📖 Open / close a held scroll | **Right-click** the scroll |
 | 🪶 Write on a desk scroll | Hold a purchased **Ink Set** and **click** the scroll |
-| 🖱️ Show cursor & click tabs *(desktop)* | <kbd>F5</kbd> while reading (press <kbd>F5</kbd> or <kbd>Esc</kbd> to look around again; in VR, use keyboard shortcuts) |
-| 🔀 Switch channels | <kbd>Tab</kbd> while reading or writing (<kbd>Shift</kbd>+<kbd>Tab</kbd> toggles **Crew** / **World** when Crew is available) |
-| 📜 Scroll older / newer messages | <kbd>Page Up</kbd> / <kbd>Page Down</kbd> or **Mouse Wheel** over the scroll |
+| 🖱️ Show cursor & click tabs *(desktop)* | Middle mouse button while reading (press it again or <kbd>Esc</kbd> to return to looking around) |
+| 🔀 Switch channels | Mouse wheel while reading without the cursor, or click a tab with the cursor |
+| 📜 Scroll older / newer messages | <kbd>Page Up</kbd> / <kbd>Page Down</kbd>, or mouse wheel over history with cursor / while composing |
 | ✏️ Start typing / send message | <kbd>Enter</kbd> |
 | ↩️ New line / paste text | <kbd>Shift</kbd>+<kbd>Enter</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd> |
 | ❌ Stop typing without sending | <kbd>Esc</kbd> *(each channel keeps its own draft)* |
-| 🚪 Close the scroll | With cursor off, press <kbd>Esc</kbd> or **right-click** the scroll *(walking more than 3.2 m away automatically closes a desk scroll)* |
+| 🚪 Close the scroll | **Right-click** to roll the scroll (including cursor mode), or press <kbd>Esc</kbd> to close reading *(walking more than 3.2 m away automatically closes a desk scroll)* |
 
 ---
 
@@ -134,9 +134,7 @@ Scroll buttons and labels are in English, while messages support multiple script
 - **The Crew tab is unavailable**
   Make sure you belong to a crew and check with the host whether the dedicated server plugin and crew chat are enabled.
 - **My mouse moves a cursor instead of turning the camera**
-  Press <kbd>F5</kbd> (or your configured cursor key) to exit cursor mode.
-- **<kbd>F5</kbd> opens another mod's menu or does nothing**
-  Change `PointerToggleKey` in the config file below to another key that Sailwind and your other mods don't use.
+  Press the middle mouse button again to exit cursor mode.
 
 ---
 
@@ -151,7 +149,7 @@ After launching Sailwind once with the mod installed, close the game and open:
 BepInEx/config/com.pander33.sailwind.heraldchat.cfg
 ```
 
-Under `[Herald]`, you can change `PointerToggleKey = F5` to any other key (or `None` to disable the cursor shortcut), and toggle these options between `true` and `false`:
+Under `[Herald]`, you can toggle these options between `true` and `false`:
 
 - `EnableSoundAlerts` — play parchment rustle sounds for incoming messages.
 - `AllowSoloScrollNotes` — allow using the Herald Scroll as temporary notes in solo play.

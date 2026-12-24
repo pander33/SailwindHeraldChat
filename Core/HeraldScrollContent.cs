@@ -25,6 +25,13 @@ namespace SailwindHeraldChat.Core
 
         public static bool IsOwnPrefab(int prefab, bool marker) => marker && prefab == Prefab;
 
+        public static int NextChannelTab(int current, bool allowCrew, bool reverse)
+        {
+            int count = allowCrew ? 3 : 2;
+            current = Math.Max(0, Math.Min(current, count - 1));
+            return (current + (reverse ? count - 1 : 1)) % count;
+        }
+
         public static bool IsValidLodSize(float size) => size > 0f && !float.IsInfinity(size);
 
         // Native LOD uses the maximum local mesh axis. A belt-hidden transform

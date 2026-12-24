@@ -85,6 +85,14 @@ namespace HeraldClientSmoke
                 !HeraldScrollContent.TryPlanLodRepair(0f, float.NaN, .2f, .1f, 0f, 0f, 0f, out _) &&
                 !HeraldScrollContent.TryPlanLodRepair(0f, .7f, .2f, .1f, float.PositiveInfinity, 0f, 0f, out _),
                 "valid LOD retained; invalid/empty mesh geometry rejected");
+            Assert(HeraldScrollContent.NextChannelTab(0, true, false) == 1 &&
+                HeraldScrollContent.NextChannelTab(1, true, false) == 2 &&
+                HeraldScrollContent.NextChannelTab(2, true, false) == 0 &&
+                HeraldScrollContent.NextChannelTab(0, true, true) == 2 &&
+                HeraldScrollContent.NextChannelTab(2, true, true) == 1 &&
+                HeraldScrollContent.NextChannelTab(0, false, true) == 1 &&
+                HeraldScrollContent.NextChannelTab(1, false, false) == 0,
+                "wheel cycles both directions and never selects an unavailable crew channel");
             bool notified = false, committed = true;
             HeraldScrollContent.NotifyAfterCommit(() => throw new InvalidOperationException("broken UI"), _ => notified = true);
             Assert(committed && notified, "throwing cosmetic notification cannot cause a committed grant to roll back");
@@ -713,6 +721,31 @@ namespace HeraldClientSmoke
                         x.OpCode.Code == Mono.Cecil.Cil.Code.Ldfld && x.Operand is FieldReference field &&
                         field.Name == "_rmbConsumedScrollId"),
                         "The native toggle must consume duplicate RMB input in the same frame");
+                    var roll = toggle.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "RollClosed");
+                    var close = toggle.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "CloseNativePage");
+                    Assert(roll.Offset > close.Offset && toggle.Body.ExceptionHandlers.Any(h =>
+                        h.HandlerType == Mono.Cecil.Cil.ExceptionHandlerType.Finally && h.HandlerStart.Offset <= roll.Offset &&
+                        (h.HandlerEnd == null || roll.Offset < h.HandlerEnd.Offset)),
+                        "explicit RMB rolls physical geometry after the native lease is released even on cleanup failure");
+                    var tickNative = controller.Methods.Single(m => m.Name == "TickNativePage");
+                    Assert(tickNative.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "TryHandleScrollAltActivate") &&
+                        tickNative.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "GetMouseButtonDown" && i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_1),
+                        "desktop RMB reaches the same toggle during compose and cursor input capture");
+                    var tickPointer = controller.Methods.Single(m => m.Name == "TickPointerMode");
+                    Assert(tickPointer.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "GetMouseButtonDown" && i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_2) &&
+                        tickPointer.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "AcquirePointerMode") &&
+                        tickPointer.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "ReleasePointerMode") &&
+                        tickPointer.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsHistoryArea"),
+                        "MMB uses existing cursor/look ownership; pointer history retains the page UV hit test");
+                    var routeWheel = controller.Methods.Single(m => m.Name == "RouteWheel");
+                    Assert(routeWheel.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "CycleVisibleChannel") &&
+                        routeWheel.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "ScrollPage"), "wheel routes channel cycle or history by context");
+                    var composerType = FindTypeBySimpleName(modAsm, "HeraldInputField");
+                    var uiType = FindTypeBySimpleName(modAsm, "HeraldParchmentUi");
+                    Assert(!composerType.Events.Any(e => e.Name == "TabPressed") && !uiType.Events.Any(e => e.Name == "TabCycleRequested") &&
+                        !tickNative.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "GetKeyDown" &&
+                            i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4 && (int)i.Previous.Operand == 9),
+                        "Tab does not cycle channels even during composition");
                     var recover = controller?.Methods.SingleOrDefault(x => x.Name == "EnsureNativePageOrClose");
                     var refresh = recover?.Body.Instructions.FirstOrDefault(x =>
                         x.Operand is MethodReference called && called.Name == "EnsurePresentation");
@@ -767,6 +800,12 @@ namespace HeraldClientSmoke
                             methodName + " must distinguish Herald from normal manuals");
                     }
                     Assert(!catalogType.Methods.Any(m => m.Name == "IsChatSurface"), "no alternate vanilla scroll surface remains");
+                    var geometryRoll = catalogType.Methods.Single(m => m.Name == "RollClosed");
+                    Assert(geometryRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsScroll") &&
+                        geometryRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "set_enabled") &&
+                        geometryRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "set_sharedMesh") &&
+                        geometryRoll.Body.Instructions.Count(i => i.Operand is MethodReference called && called.Name == "SetActive") == 2,
+                        "roll alters only the identified Herald mesh, page and arrows");
                     Assert(controller.Methods.Single(m => m.Name == "CanUseHeraldInCurrentMode").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "get_NetworkContentReady"), "network chat is gated on negotiated World Content even if a stale item exists");
                     var scrollIdentity = catalogType.Methods.Single(m => m.Name == "IsScroll");
                     Assert(scrollIdentity.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsOwnPrefab"),
@@ -825,6 +864,11 @@ namespace HeraldClientSmoke
                     Assert(HasMethod(goPointerType, "MainButtonDown", 0) &&
                            HasMethod(goPointerType, "AltButtonDown", 0),
                         "GoPointer button methods missing");
+                    var nativePointerUpdate = goPointerType.Methods.Single(m => m.Name == "LateUpdate");
+                    Assert(nativePointerUpdate.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "AltButtonDown") &&
+                        nativePointerUpdate.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "OnAltActivate") &&
+                        nativePointerUpdate.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "OnScroll"),
+                        "actual native gameplay pointer dispatches RMB and wheel through patched entry points");
                     TypeDefinition gameInputType = FindType(vrAsm, "GameInput") ?? FindType(gameAsm, "GameInput");
                     Assert(gameInputType != null &&
                            HasMethod(gameInputType, "GetKey", 1) &&

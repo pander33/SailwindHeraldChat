@@ -590,7 +590,7 @@ namespace SailwindHeraldChat.Core
             else if (wrapped.Count == 0)
             {
                 body = (FilterCrewOnly && AllowCrewChannel)
-                    ? "No crew dispatches yet.\n\nPress Shift+Tab for all\nor Enter to write."
+                    ? "No crew dispatches yet.\n\nSwitch to World for all\nor Enter to write."
                     : "No dispatches yet.\n\nHold scroll + Enter\nor click with Ink Set\nto send a message.";
             }
             else
@@ -645,19 +645,19 @@ namespace SailwindHeraldChat.Core
             if (IsComposing)
             {
                 string rawFooter = AllowCrewChannel
-                    ? "[Enter] Send [Tab] " + chLabel + " [Esc]"
+                    ? "[Enter] Send " + chLabel + " [Esc]"
                     : "[Enter] Send [Esc] Cancel";
                 if (rawFooter.Length > safeCols && AllowCrewChannel)
-                    rawFooter = "[Enter] Send [Tab] [Esc]";
+                    rawFooter = "[Enter] Send [Esc]";
                 footer = TruncateHeadSafe(rawFooter, safeCols);
             }
             else
             {
                 string rawFooter = AllowCrewChannel
-                    ? "[Wheel] Pg [Tab] " + chLabel + (RegionRangeWithoutTotem && !hasTotem ? " (Reg)" : "")
-                    : "[Wheel] Page" + (RegionRangeWithoutTotem && !hasTotem ? " (Region)" : "");
+                    ? "[Wheel] Channel " + chLabel + (RegionRangeWithoutTotem && !hasTotem ? " (Reg)" : "")
+                    : "[Wheel] Channel" + (RegionRangeWithoutTotem && !hasTotem ? " (Region)" : "");
                 if (rawFooter.Length > safeCols && AllowCrewChannel)
-                    rawFooter = "[Wheel] Pg [Tab] " + chLabel;
+                    rawFooter = "[Wheel] Channel " + chLabel;
                 footer = TruncateHeadSafe(rawFooter, safeCols);
             }
 

@@ -32,7 +32,6 @@ namespace SailwindHeraldChat
 
         private ConfigEntry<bool> _cfgSoundAlerts;
         private ConfigEntry<bool> _cfgSoloScrollNotes;
-        private ConfigEntry<KeyCode> _cfgPointerToggleKey;
 
         private void Awake()
         {
@@ -42,9 +41,7 @@ namespace SailwindHeraldChat
             _cfgSoundAlerts = Config.Bind("Herald", "EnableSoundAlerts", true,
                 "Play parchment rustle sounds on incoming Herald dispatches.");
             _cfgSoloScrollNotes = Config.Bind("Herald", "AllowSoloScrollNotes", true,
-                "Allow opening a scroll in Herald mode for local session notes when playing Solo.");
-            _cfgPointerToggleKey = Config.Bind("Herald", "PointerToggleKey", KeyCode.F5,
-                "Toggle mouse tabs while a native Herald scroll is open on desktop. Set None to disable.");
+                "Allow the standalone Herald Scroll to open for local session notes when playing Solo.");
 
             if (CoopModBridge.IsCoopLoaded)
             {
@@ -60,7 +57,6 @@ namespace SailwindHeraldChat
             {
                 EnableSoundAlerts = () => _cfgSoundAlerts == null || _cfgSoundAlerts.Value,
                 AllowSoloScrollNotes = () => _cfgSoloScrollNotes == null || _cfgSoloScrollNotes.Value,
-                TogglePointerKey = () => _cfgPointerToggleKey?.Value ?? KeyCode.F5,
             };
 
             bool worldContent = Config.Bind("Herald", "EnableScrollWorldContent", false,
