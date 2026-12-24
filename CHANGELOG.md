@@ -2,10 +2,26 @@
 
 All notable changes to **SailwindHeraldChat** will be documented in this file.
 
-## [Unreleased]
+## [0.1.3] - 2026-12-24
 
-- Added a standalone Herald Scroll item with its own save identity, replacing the former manual-based chat in every game mode. Vanilla manuals remain unchanged.
-- Opt-in World Content catalog provides one authoritative scroll per player in a free belt slot; Solo uses a native per-save starter marker.
+### Added
+- Standalone Herald Scroll item with its own save identity, replacing the former manual-based chat. Vanilla manuals stay unchanged.
+- One-time automatic belt issuance per Solo save or authenticated player in a compatible WorldServer world, with full-belt handling and a matching opt-in World Content catalog.
+
+### Changed
+- Right-click rolls or unrolls the scroll instead of flipping to a blank page.
+- Middle mouse button toggles the cursor; the mouse wheel cycles channels or scrolls message history when composing or pointing at history.
+- Tab opens the native belt without changing the displayed chat page. Chat input yields to the inventory and other UI.
+- Compact, actionable notices replace long catalog warnings.
+
+### Fixed
+- Corrected native LOD bounds for newly granted scrolls so they remain visible on the belt.
+- Preserved held scroll roll state through authoritative item projections and retained the physical chat texture while the native belt is open, including when the game retains a stale title-menu flag.
+
+### Compatibility
+- Multiplayer requires a compatible SailwindCoop 0.20.0 WorldServer build with schema 3 starter belt support and the exact supplied catalog. Classic 0.14.x is not supported by this standalone item; use HeraldChat 0.1.2 for old manual-based chat.
+- Back up worlds before enabling the content catalog. Existing pinned catalogs must not be overwritten. Saves containing the new item cannot be downgraded safely.
+- Solo belt and pause transitions were tested on Sailwind 1.0.6; full Dedicated/Embedded live acceptance remains pending.
 
 ## [0.1.2] - 2026-12-22
 

@@ -24,6 +24,8 @@ Use it to stay in touch across the seas with **SailwindCoop**, or try it **solo*
 
 ---
 
+> **Compatibility notice (0.1.3):** Solo works without Co-op. Multiplayer Herald chat requires the new SailwindCoop 0.20.0 WorldServer generation with World Content schema 3 and starter belt grants. The public 0.14.x Classic releases do not support this item. Stay on HeraldChat 0.1.2 for the old manual-based chat until your server is upgraded.
+
 ## Standalone Herald Scroll setup
 
 The Herald Scroll is a new physical item with its own save identity (24640), not another page on a Sailing Manual. It uses the game's own scroll mesh and pickup/drop behavior; no game assets are redistributed.
@@ -35,7 +37,7 @@ The Herald Scroll is a new physical item with its own save identity (24640), not
 - **Existing worlds:** back up first. A world without a World Content pin may add this catalog if the saved prefab slot is unused. Never overwrite or merge an existing pinned catalog without an explicitly supported migration; the WorldServer validates its exact bytes. Keep the catalog with the world and backups. Removing the mod/catalog from a save containing this item is not supported. The importer refuses a marked Solo starter item rather than silently dropping it, until a catalog-aware import is implemented. Older server executables cannot replay the new starter-belt WAL operation; back up the world before activating it, and do not downgrade a world that has issued starter items.
 - The server's existing Herald chat plugin remains optional for Dedicated history/policies; it does not mint the scroll. Embedded issuance uses the same WorldServer, while chat retains the existing Embedded peer-routed fallback through Mod API. No new Classic P2P gameplay path is added.
 
-Live testing is required for pickup, belt, drop, rejoin, restart, full belt, and a vanilla manual remaining unchanged in every mode.
+The native belt and pause transitions have been verified in Solo on Sailwind 1.0.6. Full Dedicated and Embedded live acceptance, including rejoin and restart, is still pending.
 
 ## ✨ Features
 
@@ -74,8 +76,8 @@ Already installed? Jump straight in:
    Sailwind/BepInEx/plugins/SailwindHeraldChat/SailwindHeraldChat.dll
    ```
 
-- ⛵ **Hosting a co-op game from Sailwind?** The host and every player who wants to chat install the same client ZIP. No extra server files are needed.
-- 🖥️ **Playing on a dedicated server?** Players still only need the client ZIP. Server admins can optionally add the server plugin for saved history, crew chat, and item rules (see the dedicated server section below).
+- ⛵ **Hosting a co-op game from Sailwind?** The owner and every client install the same client ZIP. The owner must also provision the exact world catalog as described above; no separate Herald server plugin is required for Embedded.
+- 🖥️ **Playing on a dedicated server?** Players install the client ZIP and enable content mode before starting. The server must have the matching world catalog; admins can optionally add the Herald server plugin for saved history, crew chat, and item rules.
 
 ---
 
@@ -103,6 +105,7 @@ Already installed? Jump straight in:
 
 | Action | Key / Input |
 | --- | --- |
+| Open or close the native belt | <kbd>Tab</kbd> (the visible chat page stays open; new messages redraw when the belt closes) |
 | 📖 Open / close a held scroll | **Right-click** the scroll |
 | 🪶 Write on a desk scroll | Hold a purchased **Ink Set** and **click** the scroll |
 | 🖱️ Show cursor & click tabs *(desktop)* | Middle mouse button while reading (press it again or <kbd>Esc</kbd> to return to looking around) |
