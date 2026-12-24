@@ -70,6 +70,14 @@ namespace HeraldClientSmoke
                 !HeraldScrollContent.ConfirmNewWorld(true, true, true, false) &&
                 !HeraldScrollContent.ConfirmNewWorld(true, true, false, true) &&
                 HeraldScrollContent.ConfirmNewWorld(true, true, false, false), "new world marker only clears after native Solo gameplay");
+            foreach (string toast in new[] { HeraldScrollContent.LegacyToast, HeraldScrollContent.ContentUnavailableToast,
+                HeraldScrollContent.FullBeltToast, HeraldScrollContent.ReceivedToast })
+            {
+                string[] lines = toast.Split('\n');
+                Assert(lines.Length <= 2 && lines.All(line => line.Length <= 40), "Herald toast fits the bounded notification stack");
+            }
+            Assert(HeraldScrollContent.LegacyToast.Contains("catalog mode off") && HeraldScrollContent.LegacyToast.Contains("manual for chat"),
+                "legacy toast explains the missing scroll and how to continue chatting");
             bool notified = false, committed = true;
             HeraldScrollContent.NotifyAfterCommit(() => throw new InvalidOperationException("broken UI"), _ => notified = true);
             Assert(committed && notified, "throwing cosmetic notification cannot cause a committed grant to roll back");

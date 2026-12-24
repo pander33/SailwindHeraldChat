@@ -209,7 +209,7 @@ namespace SailwindHeraldChat.Client
                     // The actual grant is in the authoritative bootstrap. Never
                     // create a substitute on the client when projection is slow.
                     if (GPButtonInventorySlot.inventorySlots != null && FindFreeBeltSlot() == null && !HasHeraldOnBelt())
-                        Notice("If your belt was full when joining, free a slot and reconnect to receive your first Herald Scroll.");
+                        Notice(HeraldScrollContent.FullBeltToast, "Herald Scroll: if your belt was full at admission, free a slot and reconnect to receive your first scroll.");
                 }
                 return;
             }
@@ -289,7 +289,7 @@ namespace SailwindHeraldChat.Client
                 return;
             }
             // Cosmetic notification cannot undo committed native item + marker.
-            HeraldScrollContent.NotifyAfterCommit(() => Notice("A Herald Scroll has been added to your belt."),
+            HeraldScrollContent.NotifyAfterCommit(() => Notice(HeraldScrollContent.ReceivedToast),
                 e => HeraldChatPlugin.Log?.LogWarning("Herald Scroll notice: " + e.Message));
         }
 
@@ -351,19 +351,19 @@ namespace SailwindHeraldChat.Client
             UnityEngine.Object.Destroy(_soloPending);
             _soloPending = null;
         }
-        private void Notice(string text)
+        private void Notice(string text, string detail = null)
         {
             if (_chatBridge != null && CoopModBridge.HasBridgeV2) _chatBridge.ShowToast(text);
             else if (NotificationUi.instance) NotificationUi.instance.ShowNotification(text);
-            HeraldChatPlugin.Log?.LogInfo(text);
+            HeraldChatPlugin.Log?.LogInfo(detail ?? text);
         }
 
         private void SessionStarted(byte topology, uint local, Guid player, bool leader, bool authority)
         {
             if (topology != CoopModBridge.TopologyOffline && !_contentRequested)
-                Notice("Legacy Herald chat: hold a manual and right-click. Enable the matching Herald Scroll catalog on the host and all clients for the standalone item.");
+                Notice(HeraldScrollContent.LegacyToast, "Herald Scroll: catalog mode disabled (EnableScrollWorldContent=false). Legacy manual chat remains available. To issue the standalone belt item, the WorldServer needs the matching world-content.v1.json catalog and all clients must enable content mode before starting.");
             else if (topology != CoopModBridge.TopologyOffline && !_contentBound)
-                Notice("Herald Scroll content unavailable: check the matching catalog and restart.");
+                Notice(HeraldScrollContent.ContentUnavailableToast, "Herald Scroll: content mode enabled, but the local template could not bind. Check the matching catalog, template registration, and restart.");
         }
 
         private void Reset(string reason)

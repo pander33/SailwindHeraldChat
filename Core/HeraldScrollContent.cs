@@ -16,6 +16,13 @@ namespace SailwindHeraldChat.Core
         public const uint PrefabFingerprint = 0x418c2b69u;
         public const uint ConfigFingerprint = 0x418e40f0u;
 
+        // The Co-op toast is only 380 pixels wide and shares a bounded 120-pixel
+        // stack. Keep each message at two short lines; log setup detail separately.
+        public const string LegacyToast = "Herald Scroll: catalog mode off.\nRight-click a manual for chat.";
+        public const string ContentUnavailableToast = "Herald Scroll unavailable.\nCheck the catalog and restart.";
+        public const string FullBeltToast = "Herald: free a belt slot, then rejoin.";
+        public const string ReceivedToast = "Herald Scroll added to your belt.";
+
         public static bool IsOwnPrefab(int prefab, bool marker) => marker && prefab == Prefab;
 
         // Native LoadGame only replaces modData when the save actually has a
