@@ -25,6 +25,9 @@ namespace SailwindHeraldChat.Core
 
         public static bool IsOwnPrefab(int prefab, bool marker) => marker && prefab == Prefab;
 
+        public static bool CanPreserveBeltPage(bool nativeBelt, bool otherNativeModal, bool externalModal) =>
+            nativeBelt && !otherNativeModal && !externalModal;
+
         public static bool HoldsRollLease(bool exactItem, bool exactHand, bool currentlyHeld, bool playing, bool loading) =>
             exactItem && exactHand && currentlyHeld && playing && !loading;
 

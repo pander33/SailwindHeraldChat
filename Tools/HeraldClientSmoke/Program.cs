@@ -100,6 +100,11 @@ namespace HeraldClientSmoke
                 !HeraldScrollContent.HoldsRollLease(true, true, true, false, false) &&
                 !HeraldScrollContent.HoldsRollLease(true, true, true, true, true),
                 "rolled lease only applies to exact live item in exact hand; dropped/replaced/loading item loses lease");
+            Assert(HeraldScrollContent.CanPreserveBeltPage(true, false, false) &&
+                !HeraldScrollContent.CanPreserveBeltPage(false, false, false) &&
+                !HeraldScrollContent.CanPreserveBeltPage(true, true, false) &&
+                !HeraldScrollContent.CanPreserveBeltPage(true, false, true),
+                "only the native belt retains the physical chat page, not pause/cargo/shop/other modal");
             bool notified = false, committed = true;
             HeraldScrollContent.NotifyAfterCommit(() => throw new InvalidOperationException("broken UI"), _ => notified = true);
             Assert(committed && notified, "throwing cosmetic notification cannot cause a committed grant to roll back");
@@ -753,6 +758,38 @@ namespace HeraldClientSmoke
                         !tickNative.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "GetKeyDown" &&
                             i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4 && (int)i.Previous.Operand == 9),
                         "Tab does not cycle channels even during composition");
+                    var beltHooks = FindTypeBySimpleName(modAsm, "HeraldHarmonyPatches");
+                    var nativeBeltInputHook = beltHooks.Methods.Single(m => m.Name == "PrePlayerNeedsUpdate");
+                    Assert(nativeBeltInputHook.ReturnType.FullName == "System.Void" && nativeBeltInputHook.Body.Instructions.Any(i =>
+                        i.Operand is MethodReference called && called.Name == "PrepareNativeBeltInput") &&
+                        !nativeBeltInputHook.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "ToggleUI"),
+                        "native inventory Update stays in control of opening and closing the belt");
+                    var inputHandoffHook = beltHooks.Methods.Single(m => m.Name == "PreGameInputBool");
+                    var allowBelt = inputHandoffHook.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "get_AllowsNativeBeltInputThisFrame");
+                    var suppressAll = inputHandoffHook.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "get_SuppressGameplayFast");
+                    Assert(allowBelt.Offset < suppressAll.Offset, "native Tab inventory query takes precedence over own mouse drain only after handoff");
+                    var prepareBelt = controller.Methods.Single(m => m.Name == "PrepareNativeBeltInput");
+                    Assert(prepareBelt.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "get_ImeOwnsControls") &&
+                        prepareBelt.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "ReleasePointerMode") &&
+                        prepareBelt.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "BlurInput"),
+                        "belt handoff respects IME and releases cursor and typing ownership");
+                    var beltSuspend = controller.Methods.Single(m => m.Name == "SuspendNativePage");
+                    var blur = beltSuspend.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "BlurInput");
+                    var restore = beltSuspend.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "Restore");
+                    Assert(blur.Offset < restore.Offset && beltSuspend.Body.Instructions.Any(i => i.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
+                        i.Offset < blur.Offset && i.Operand is Mono.Cecil.Cil.Instruction dest && dest.Offset > blur.Offset && dest.Offset <= restore.Offset) &&
+                        beltSuspend.Body.Instructions.Any(i => i.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Branch &&
+                        i.Offset > blur.Offset && i.Offset < restore.Offset && i.Operand is Mono.Cecil.Cil.Instruction dest && dest.Offset > restore.Offset),
+                        "belt suspension blurs without restoring the native blank texture; other modal restores normally");
+                    Assert(controller.Methods.Single(m => m.Name == "OnScrollPickup").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "SuspendNativePage") &&
+                        controller.Methods.Single(m => m.Name == "ResumePendingBeltPickup").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsExactLocalHeld") &&
+                        controller.Methods.Single(m => m.Name == "ResolveActiveHeraldScroll").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsExactLocalHeld"),
+                        "equip during native belt obtains retained page or exact pending pickup; stale hand cannot retain a page");
+                    foreach (string release in new[] { "OnScrollDrop", "Clear", "TryOpenNativePage", "CloseNativePage" })
+                        Assert(controller.Methods.Single(m => m.Name == release).Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "ClearPendingBeltPickup"),
+                            release + " clears obsolete pending pickup");
+                    Assert(!controller.Methods.Single(m => m.Name == "ReassertRolledHeld").Body.Instructions.Any(i =>
+                        i.Operand is MethodReference called && called.Name == "ClearPendingBeltPickup"), "late network projection cannot cancel an exact failed-render pickup retry");
                     var projection = FindTypeBySimpleName(modAsm, "HeraldScrollCoopProjection");
                     var afterApplyProjection = projection.Methods.Single(m => m.Name == "AfterApply");
                     Assert(afterApplyProjection.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "ReassertRolledHeld") &&
@@ -882,6 +919,13 @@ namespace HeraldClientSmoke
                     TypeDefinition inkType = FindType(gameAsm, "ShipItemInkSet");
                     Assert(HasMethod(inkType, "AllowOnItemClick", 1), "ShipItemInkSet.AllowOnItemClick missing");
                     Assert(FindType(gameAsm, "InventoryHotkeys") != null, "InventoryHotkeys missing");
+                    var nativeNeeds = FindType(gameAsm, "PlayerNeedsUI");
+                    Assert(HasField(nativeNeeds, "inventory") && HasMethod(nativeNeeds, "IsActive", 0) &&
+                        nativeNeeds.Methods.Single(m => m.Name == "Update").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "GetKeyDown") &&
+                        nativeNeeds.Methods.Single(m => m.Name == "Update").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "ToggleUI") &&
+                        nativeNeeds.Methods.Single(m => m.Name == "ToggleInventory").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "get_one") &&
+                        nativeNeeds.Methods.Single(m => m.Name == "ToggleInventory").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "get_zero"),
+                        "installed native input opens belt via PlayerNeedsUI and toggles exact inventory scale");
                     TypeDefinition startMenuType = FindType(gameAsm, "StartMenu");
                     Assert(HasMethod(startMenuType, "LateUpdate", 0), "StartMenu.LateUpdate missing");
                     TypeDefinition mouseBtnPtrType = FindType(gameAsm, "MouseButtonPointer");

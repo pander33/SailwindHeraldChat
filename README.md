@@ -39,7 +39,7 @@ Live testing is required for pickup, belt, drop, rejoin, restart, full belt, and
 
 ## ✨ Features
 
-- 📜 **No Floating Chat Boxes** — Messages render directly on the scroll's own page. Right-click to physically roll up the parchment, then right-click again to reopen it. Vanilla manuals are untouched in every mode.
+- 📜 **No Floating Chat Boxes** — Messages render directly on the scroll's own page. Right-click to physically roll up the parchment, then right-click again to reopen it. Tab still opens or closes the native belt without hiding the chat page. Vanilla manuals are untouched in every mode.
 - 🔴 **Unread Wax Seal & Alerts** — A pulsing red wax seal marks unread messages on nearby scrolls, paired with optional parchment rustle sounds.
 - 🌍 **World, Region & Crew Channels** — Broadcast across the whole sea, hail nearby sailors in your archipelago, or message your crew privately.
 - 🪶 **Hand or Desk Writing** — Right-click a scroll in your hand, or hold a purchased **Ink Set** and click a scroll resting on your desk.

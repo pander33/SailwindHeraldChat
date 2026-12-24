@@ -197,7 +197,7 @@ namespace SailwindHeraldChat.Client
                     }
 
                     // Tab is never a channel shortcut. Consume it only while
-                    // the composer owns input; native Tab otherwise stays untouched.
+                    // the composer owns input; native belt handoff can release it when appropriate.
                     if (kc == KeyCode.Tab || ch == '\t') continue;
                     if (kc == KeyCode.Return || kc == KeyCode.KeypadEnter)
                     {

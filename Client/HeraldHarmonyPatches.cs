@@ -13,6 +13,22 @@ namespace SailwindHeraldChat.Client
     /// </summary>
     internal static class HeraldHarmonyPatches
     {
+        private static readonly FieldInfo NativeBeltInventory = AccessTools.Field(typeof(PlayerNeedsUI), "inventory");
+
+        internal static bool IsNativeBeltOpen()
+        {
+            // In this native build inventoryActive is never assigned. ToggleInventory
+            // sets the actual inventory Transform to one/zero synchronously.
+            var needs = PlayerNeedsUI.instance;
+            if (needs == null || !needs.IsActive() || !GameState.inCursorMenu || NativeBeltInventory == null) return false;
+            try
+            {
+                var inventory = NativeBeltInventory.GetValue(needs) as UnityEngine.Transform;
+                return inventory != null && inventory.localScale == UnityEngine.Vector3.one;
+            }
+            catch { return false; }
+        }
+
         public static void Apply(Harmony harmony, ManualLogSource log)
         {
             if (harmony == null) return;
@@ -39,6 +55,8 @@ namespace SailwindHeraldChat.Client
                 postfix: nameof(PostInkSetAllowOnItemClick));
             installed += TryPatch(harmony, log, ref total, typeof(ShipItem), "OnItemClick", new[] { typeof(PickupableItem) },
                 prefix: nameof(PreShipItemOnItemClick));
+            installed += TryPatch(harmony, log, ref total, typeof(PlayerNeedsUI), "Update", Type.EmptyTypes,
+                prefix: nameof(PrePlayerNeedsUpdate));
             installed += TryPatch(harmony, log, ref total, typeof(GameInput), "GetKey", new[] { typeof(InputName) },
                 prefix: nameof(PreGameInputBool));
             installed += TryPatch(harmony, log, ref total, typeof(GameInput), "GetKeyDown", new[] { typeof(InputName) },
@@ -229,8 +247,27 @@ namespace SailwindHeraldChat.Client
             return true;
         }
 
+        private static void PrePlayerNeedsUpdate()
+        {
+            // Leave vanilla Inventory/Tab in control. If Herald owns typing or
+            // cursor input, hand it back before PlayerNeedsUI queries GameInput.
+            try
+            {
+                if (!UnityEngine.Input.GetKeyDown(UnityEngine.KeyCode.Tab)) return;
+                if (GameInput.GetKeyCode(InputName.Inventory, input2: false, controller: false) != UnityEngine.KeyCode.Tab &&
+                    GameInput.GetKeyCode(InputName.Inventory, input2: true, controller: false) != UnityEngine.KeyCode.Tab) return;
+                HeraldChatController.Active?.PrepareNativeBeltInput();
+            }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] Belt input handoff: " + e.Message); }
+        }
+
         private static bool PreGameInputBool(InputName __0, ref bool __result)
         {
+            // Only the confirmed native inventory Tab query may pass through
+            // the remaining pointer-release drain. All other gameplay inputs
+            // (including mouse clicks) keep their existing capture policy.
+            if (__0 == InputName.Inventory && HeraldChatController.Active?.AllowsNativeBeltInputThisFrame == true)
+                return true;
             if (HeraldChatController.SuppressGameplayFast)
             {
                 __result = false;
