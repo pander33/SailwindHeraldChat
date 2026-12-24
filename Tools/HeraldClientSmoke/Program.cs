@@ -759,6 +759,13 @@ namespace HeraldClientSmoke
                             i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4 && (int)i.Previous.Operand == 9),
                         "Tab does not cycle channels even during composition");
                     var beltHooks = FindTypeBySimpleName(modAsm, "HeraldHarmonyPatches");
+                    var beltVisual = controller.Methods.Single(m => m.Name == "CanPreserveForNativeBelt");
+                    Assert(!beltVisual.Body.Instructions.Any(i => i.Operand is FieldReference field &&
+                        field.DeclaringType.Name == "StartMenu" && field.Name == "menuEnabled") &&
+                        beltVisual.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsNativeBeltOpen") &&
+                        beltVisual.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "get_timeScale") &&
+                        beltVisual.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsExternalCoopUiBlockingContinue"),
+                        "live 1.0.6 belt: stale title flag must not discard the chat renderer; real pause and external modals still revoke it");
                     var nativeBeltInputHook = beltHooks.Methods.Single(m => m.Name == "PrePlayerNeedsUpdate");
                     Assert(nativeBeltInputHook.ReturnType.FullName == "System.Void" && nativeBeltInputHook.Body.Instructions.Any(i =>
                         i.Operand is MethodReference called && called.Name == "PrepareNativeBeltInput") &&
@@ -885,6 +892,17 @@ namespace HeraldClientSmoke
                 using (var gameAsm = AssemblyDefinition.ReadAssembly(Path.Combine(managedDir, "Assembly-CSharp.dll"), new ReaderParameters { AssemblyResolver = resolver }))
                 using (var vrAsm = AssemblyDefinition.ReadAssembly(Path.Combine(managedDir, "Oculus.VR.dll"), new ReaderParameters { AssemblyResolver = resolver }))
                 {
+                    var needsUi = FindTypeBySimpleName(gameAsm, "PlayerNeedsUI");
+                    var nativeStart = FindTypeBySimpleName(gameAsm, "StartMenu");
+                    var pauseToSettings = nativeStart.Methods.Single(m => m.Name == "GameToSettings");
+                    Assert(pauseToSettings.Body.Instructions.Any(i => i.Operand is MethodReference c &&
+                        c.DeclaringType.Name == "PlayerNeedsUI" && c.Name == "CloseNeedsUI") &&
+                        needsUi.Methods.Single(m => m.Name == "CloseNeedsUI").Body.Instructions.Any(i =>
+                            i.Operand is MethodReference c && c.Name == "ToggleUI") &&
+                        needsUi.Methods.Single(m => m.Name == "SwitchToInventory").Body.Instructions.Any(i =>
+                            i.Operand is MethodReference c && c.Name == "ToggleInventory" &&
+                            i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_1),
+                        "actual game pause closes native belt, while SwitchToInventory opens it");
                     TypeDefinition scrollType = FindType(gameAsm, "ShipItemScroll");
                     Assert(HasMethod(scrollType, "OnLoad", 0) && HasField(scrollType, "pages") && HasField(scrollType, "pageCount") && HasField(scrollType, "currentPage") && HasField(scrollType, "tutorialScroll"), "native scroll initialization contract changed");
                     Assert(HasMethod(FindType(gameAsm, "PrefabsDirectory"), "Start", 0) && HasField(FindType(gameAsm, "PrefabsDirectory"), "directory") && HasField(FindType(gameAsm, "PrefabsDirectory"), "shipItems"), "prefab directory registration contract changed");

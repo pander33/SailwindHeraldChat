@@ -1373,8 +1373,12 @@ namespace SailwindHeraldChat.Client
 
         private static bool CanPreserveForNativeBelt()
         {
-            if (!HeraldHarmonyPatches.IsNativeBeltOpen()) return false;
-            bool otherNative = StartMenu.menuEnabled || StartMenu.islandMenuEnabled || GameState.inPortMissionList ||
+            if (!GameState.playing || GameState.currentlyLoading || !HeraldHarmonyPatches.IsNativeBeltOpen()) return false;
+            // StartMenu.menuEnabled is a title/startup flag, not the current pause UI:
+            // it can still be true with a live held item and the native belt open.
+            // GameToSettings closes PlayerNeedsUI before pausing; also reject a
+            // frozen game or an actual Co-op modal without dropping the belt's page.
+            bool otherNative = Time.timeScale <= 0f || StartMenu.islandMenuEnabled || GameState.inPortMissionList ||
                 (EconomyUI.instance != null && EconomyUI.instance.uiActive) ||
                 (CurrencyExchangeUI.instance != null && CurrencyExchangeUI.instance.uiActive);
             // A simultaneous real Co-op modal/pause/other mod must still revoke
