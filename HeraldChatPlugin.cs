@@ -64,7 +64,7 @@ namespace SailwindHeraldChat
             };
 
             bool worldContent = Config.Bind("Herald", "EnableScrollWorldContent", false,
-                "Enable the separate Herald Scroll item in worlds with the matching World Content catalog. Restart after changing; leave off for older servers.").Value;
+                "Enable Herald Scroll in worlds with the matching World Content catalog. Restart after changing. Leave off for unsupported worlds; chat is then unavailable in multiplayer.").Value;
             _scrollCatalog = new HeraldScrollCatalog(_bridge, worldContent);
 
             _harmony = new Harmony(HeraldProtocol.ModGuid);

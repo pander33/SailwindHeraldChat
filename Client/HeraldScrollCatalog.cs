@@ -63,12 +63,7 @@ namespace SailwindHeraldChat.Client
             return save != null && HeraldScrollContent.IsOwnPrefab(save.prefabIndex, item.GetComponent<HeraldScrollMarker>() != null);
         }
 
-        // Legacy multiplayer remains useful on servers which cannot carry the
-        // new item. Once content mode is explicitly selected, ordinary manuals
-        // are never used as chat surfaces, even if declaration/negotiation fails.
-        internal static bool IsChatSurface(ShipItem item) => IsScroll(item) ||
-            item is ShipItemScroll && item != null && HeraldScrollContent.UseLegacyManual(
-                Active != null && Active._contentRequested, CoopModBridge.IsInSession);
+
         // PrefabsDirectory.Start runs before save reconstruction. Prepare the native
         // directory before PopulateShipItems and bind the official API afterwards.
         internal void PrepareDirectory(PrefabsDirectory directory)
@@ -179,8 +174,10 @@ namespace SailwindHeraldChat.Client
             return false; // Never run native tutorial/name/pages initialization for this item.
         }
 
-        private bool NetworkWorld =>
+        internal bool NetworkWorld =>
             CoopRuntimeInterop.IsCoopAssemblyLoaded && CoopModBridge.IsHeraldNetworkWorld;
+
+        internal bool NetworkContentReady => NetworkWorld && _contentBound && _contentBridge.HeraldContentReady;
 
         private bool TemplateReady => _bound && _bound == PrefabsDirectory.instance && _template &&
             _bound.directory.Length > HeraldScrollContent.Prefab &&
@@ -361,7 +358,7 @@ namespace SailwindHeraldChat.Client
         private void SessionStarted(byte topology, uint local, Guid player, bool leader, bool authority)
         {
             if (topology != CoopModBridge.TopologyOffline && !_contentRequested)
-                Notice(HeraldScrollContent.LegacyToast, "Herald Scroll: catalog mode disabled (EnableScrollWorldContent=false). Legacy manual chat remains available. To issue the standalone belt item, the WorldServer needs the matching world-content.v1.json catalog and all clients must enable content mode before starting.");
+                Notice(HeraldScrollContent.ContentModeOffToast, "Herald Scroll unavailable: catalog mode disabled (EnableScrollWorldContent=false). The WorldServer needs the matching world-content.v1.json catalog and all clients must enable content mode before starting. The game remains playable, but chat requires the standalone item.");
             else if (topology != CoopModBridge.TopologyOffline && !_contentBound)
                 Notice(HeraldScrollContent.ContentUnavailableToast, "Herald Scroll: content mode enabled, but the local template could not bind. Check the matching catalog, template registration, and restart.");
         }

@@ -191,7 +191,7 @@ namespace SailwindHeraldChat.Client
             if (__result) return;
             try
             {
-                if (__0 is ShipItemScroll scroll && HeraldScrollCatalog.IsChatSurface(scroll) && scroll.sold)
+                if (__0 is ShipItemScroll scroll && HeraldScrollCatalog.IsScroll(scroll) && scroll.sold)
                 {
                     HeraldChatController ctrl = HeraldChatController.Active;
                     if (ctrl != null && ctrl.CanAllowInkClickOnScroll())

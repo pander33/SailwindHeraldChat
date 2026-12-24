@@ -660,7 +660,7 @@ namespace SailwindHeraldChat.Client
             // The native page can be replaced without replacing the filter
             // or arrows. Restore exactly the original components that remain
             // attached to the scroll and still hold values written by Herald.
-            // Vanilla OnPickup always opens this manual. A delayed closed
+            // Native OnPickup always opens this scroll. A delayed closed
             // snapshot is not the native presentation of the actual local hand.
             bool stillHeld = !_desk && _scroll.held != null && _scroll.held.GetHeldItem() == _scroll;
             bool samePage = page != null && page == _renderer;

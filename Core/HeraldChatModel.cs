@@ -638,7 +638,7 @@ namespace SailwindHeraldChat.Core
             }
             else
             {
-                composer = TruncateHeadSafe("[Enter] Write [RMB] Manual", safeCols);
+                composer = TruncateHeadSafe("[Enter] Write [RMB] Close", safeCols);
             }
 
             string footer;

@@ -60,8 +60,7 @@ namespace HeraldClientSmoke
             Assert(HeraldScrollContent.IsOwnPrefab(HeraldScrollContent.Prefab, true) &&
                 !HeraldScrollContent.IsOwnPrefab(HeraldScrollContent.SourcePrefab, true) &&
                 !HeraldScrollContent.IsOwnPrefab(HeraldScrollContent.Prefab, false), "stable slot AND marker are necessary");
-            Assert(HeraldScrollContent.UseLegacyManual(false, true) && !HeraldScrollContent.UseLegacyManual(true, true) &&
-                !HeraldScrollContent.UseLegacyManual(false, false), "legacy manuals only in non-content multiplayer; new content and Solo never intercept them");
+
             Assert(!HeraldScrollContent.ClearRetainedMarkerAfterLoad(false, true) &&
                 HeraldScrollContent.ClearRetainedMarkerAfterLoad(true, true) &&
                 !HeraldScrollContent.ClearRetainedMarkerAfterLoad(true, false),
@@ -70,14 +69,14 @@ namespace HeraldClientSmoke
                 !HeraldScrollContent.ConfirmNewWorld(true, true, true, false) &&
                 !HeraldScrollContent.ConfirmNewWorld(true, true, false, true) &&
                 HeraldScrollContent.ConfirmNewWorld(true, true, false, false), "new world marker only clears after native Solo gameplay");
-            foreach (string toast in new[] { HeraldScrollContent.LegacyToast, HeraldScrollContent.ContentUnavailableToast,
+            foreach (string toast in new[] { HeraldScrollContent.ContentModeOffToast, HeraldScrollContent.ContentUnavailableToast,
                 HeraldScrollContent.FullBeltToast, HeraldScrollContent.ReceivedToast })
             {
                 string[] lines = toast.Split('\n');
                 Assert(lines.Length <= 2 && lines.All(line => line.Length <= 40), "Herald toast fits the bounded notification stack");
             }
-            Assert(HeraldScrollContent.LegacyToast.Contains("catalog mode off") && HeraldScrollContent.LegacyToast.Contains("manual for chat"),
-                "legacy toast explains the missing scroll and how to continue chatting");
+            Assert(HeraldScrollContent.ContentModeOffToast.Contains("unavailable") && HeraldScrollContent.ContentModeOffToast.Contains("World content mode is off") &&
+                !HeraldScrollContent.ContentModeOffToast.Contains("manual"), "unsupported network mode explains why the standalone item is unavailable; no manual fallback");
             bool notified = false, committed = true;
             HeraldScrollContent.NotifyAfterCommit(() => throw new InvalidOperationException("broken UI"), _ => notified = true);
             Assert(committed && notified, "throwing cosmetic notification cannot cause a committed grant to roll back");
@@ -750,9 +749,14 @@ namespace HeraldClientSmoke
                         "TryHandleInkClickOnScroll", "TryHandleScrollWheel", "TryOpenNativePage", "HasOwnedScrollAvailable", "RefreshBadges" })
                     {
                         Assert(controller.Methods.Single(m => m.Name == methodName).Body.Instructions.Any(i =>
-                            i.Operand is MethodReference called && called.DeclaringType.Name == "HeraldScrollCatalog" && called.Name == "IsChatSurface"),
+                            i.Operand is MethodReference called && called.DeclaringType.Name == "HeraldScrollCatalog" && called.Name == "IsScroll"),
                             methodName + " must distinguish Herald from normal manuals");
                     }
+                    Assert(!catalogType.Methods.Any(m => m.Name == "IsChatSurface"), "no alternate vanilla scroll surface remains");
+                    Assert(controller.Methods.Single(m => m.Name == "CanUseHeraldInCurrentMode").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "get_NetworkContentReady"), "network chat is gated on negotiated World Content even if a stale item exists");
+                    var scrollIdentity = catalogType.Methods.Single(m => m.Name == "IsScroll");
+                    Assert(scrollIdentity.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsOwnPrefab"),
+                        "all scroll paths use the stable prefab plus marker identity, independent of topology");
                     // Ensure Core namespace (including nested/compiler-generated types) has zero Unity / BepInEx / HarmonyLib references.
                     foreach (TypeDefinition topType in modAsm.MainModule.Types)
                     {

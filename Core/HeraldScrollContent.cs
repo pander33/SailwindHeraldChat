@@ -18,7 +18,7 @@ namespace SailwindHeraldChat.Core
 
         // The Co-op toast is only 380 pixels wide and shares a bounded 120-pixel
         // stack. Keep each message at two short lines; log setup detail separately.
-        public const string LegacyToast = "Herald Scroll: catalog mode off.\nRight-click a manual for chat.";
+        public const string ContentModeOffToast = "Herald Scroll unavailable.\nWorld content mode is off.";
         public const string ContentUnavailableToast = "Herald Scroll unavailable.\nCheck the catalog and restart.";
         public const string FullBeltToast = "Herald: free a belt slot, then rejoin.";
         public const string ReceivedToast = "Herald Scroll added to your belt.";
@@ -35,7 +35,7 @@ namespace SailwindHeraldChat.Core
             try { notify?.Invoke(); }
             catch (Exception e) { try { report?.Invoke(e); } catch { } }
         }
-        public static bool UseLegacyManual(bool contentRequested, bool inMultiplayer) => !contentRequested && inMultiplayer;
+
 
         // Solo issuance never runs in a borrowed/network world, including pending
         // admission and reconnect, and cannot mint again after the saved marker.
