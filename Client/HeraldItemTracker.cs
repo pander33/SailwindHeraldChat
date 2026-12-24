@@ -17,7 +17,7 @@ namespace SailwindHeraldChat.Client
         public static void RegisterIfRelevant(ShipItem item)
         {
             if (item == null) return;
-            if (item is ShipItemScroll || item is ShipItemInkSet || item is ShipItemTotem)
+            if (HeraldScrollCatalog.IsChatSurface(item) || item is ShipItemInkSet || item is ShipItemTotem)
                 RelevantItems.Add(item);
         }
 

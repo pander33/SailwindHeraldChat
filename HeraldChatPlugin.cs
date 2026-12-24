@@ -24,6 +24,7 @@ namespace SailwindHeraldChat
         internal static HeraldChatPlugin Instance { get; private set; }
 
         private Harmony _harmony;
+        private HeraldScrollCatalog _scrollCatalog;
         private CoopModBridge _bridge;
         private HeraldChatController _controller;
         private GameObject _runnerGo;
@@ -62,8 +63,13 @@ namespace SailwindHeraldChat
                 TogglePointerKey = () => _cfgPointerToggleKey?.Value ?? KeyCode.F5,
             };
 
+            bool worldContent = Config.Bind("Herald", "EnableScrollWorldContent", false,
+                "Enable the separate Herald Scroll item in worlds with the matching World Content catalog. Restart after changing; leave off for older servers.").Value;
+            _scrollCatalog = new HeraldScrollCatalog(_bridge, worldContent);
+
             _harmony = new Harmony(HeraldProtocol.ModGuid);
             HeraldHarmonyPatches.Apply(_harmony, Log);
+            if (PrefabsDirectory.instance) HeraldHarmonyPatches.BindScrollDirectory(PrefabsDirectory.instance);
 
             _runnerGo = new GameObject("SailwindHeraldChat_Runner");
             _runnerGo.hideFlags = HideFlags.HideAndDontSave;
@@ -85,6 +91,7 @@ namespace SailwindHeraldChat
                     HeraldItemTracker.InvalidateSeed();
             }
             _wasPlayingScene = playing;
+            try { _scrollCatalog?.Tick(); } catch (Exception e) { Log?.LogWarning("Herald Scroll starter: " + e.Message); }
 
             if (_controller != null)
             {
@@ -110,6 +117,7 @@ namespace SailwindHeraldChat
 
         private void OnDestroy()
         {
+            _scrollCatalog?.Dispose();
             if (_controller != null)
             {
                 _controller.Dispose();

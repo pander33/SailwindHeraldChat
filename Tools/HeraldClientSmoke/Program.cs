@@ -23,6 +23,7 @@ namespace HeraldClientSmoke
                 Console.WriteLine("[HeraldClientSmoke] repo=" + repoRoot);
                 Console.WriteLine("[HeraldClientSmoke] sailwind=" + sailwindDir);
 
+                RunStandaloneScrollTests(repoRoot);
                 RunMiniJsonAndConfigTests();
                 RunProtocolTests();
                 RunEngineTests();
@@ -43,6 +44,49 @@ namespace HeraldClientSmoke
             }
         }
 
+        private static uint Crc(string row)
+        {
+            uint crc = uint.MaxValue;
+            foreach (byte value in Encoding.UTF8.GetBytes(row + "\n"))
+            {
+                crc ^= value;
+                for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ ((crc & 1u) != 0 ? 0xedb88320u : 0u);
+            }
+            return crc ^ uint.MaxValue;
+        }
+
+        private static void RunStandaloneScrollTests(string root)
+        {
+            Assert(HeraldScrollContent.IsOwnPrefab(HeraldScrollContent.Prefab, true) &&
+                !HeraldScrollContent.IsOwnPrefab(HeraldScrollContent.SourcePrefab, true) &&
+                !HeraldScrollContent.IsOwnPrefab(HeraldScrollContent.Prefab, false), "stable slot AND marker are necessary");
+            Assert(HeraldScrollContent.UseLegacyManual(false, true) && !HeraldScrollContent.UseLegacyManual(true, true) &&
+                !HeraldScrollContent.UseLegacyManual(false, false), "legacy manuals only in non-content multiplayer; new content and Solo never intercept them");
+            Assert(!HeraldScrollContent.ClearRetainedMarkerAfterLoad(false, true) &&
+                HeraldScrollContent.ClearRetainedMarkerAfterLoad(true, true) &&
+                !HeraldScrollContent.ClearRetainedMarkerAfterLoad(true, false),
+                "failed/skipped load retains marker; successful old save removes stale marker and actual saved dictionary preserves its marker");
+            Assert(!HeraldScrollContent.ConfirmNewWorld(true, false, false, false) &&
+                !HeraldScrollContent.ConfirmNewWorld(true, true, true, false) &&
+                !HeraldScrollContent.ConfirmNewWorld(true, true, false, true) &&
+                HeraldScrollContent.ConfirmNewWorld(true, true, false, false), "new world marker only clears after native Solo gameplay");
+            bool notified = false, committed = true;
+            HeraldScrollContent.NotifyAfterCommit(() => throw new InvalidOperationException("broken UI"), _ => notified = true);
+            Assert(committed && notified, "throwing cosmetic notification cannot cause a committed grant to roll back");
+            Assert(HeraldScrollContent.CanIssueSolo(true, false, false, true), "Solo allows first native belt grant");
+            Assert(!HeraldScrollContent.CanIssueSolo(true, true, false, true) &&
+                !HeraldScrollContent.CanIssueSolo(true, false, true, true) &&
+                !HeraldScrollContent.CanIssueSolo(true, false, false, false) &&
+                !HeraldScrollContent.CanIssueSolo(false, false, false, true), "no network mint, repeat, full or unready belt grant");
+            Assert(Crc("herald-scroll:24640:24640:1") == HeraldScrollContent.PrefabFingerprint &&
+                Crc("starter-belt:herald-scroll") == HeraldScrollContent.ConfigFingerprint,
+                "catalog fingerprints must match wire rows");
+            var catalog = File.ReadAllText(Path.Combine(root, "world-content.herald-scroll.json"));
+            Assert(catalog.Contains(HeraldScrollContent.Guid) && catalog.Contains("418c2b69") && catalog.Contains("418e40f0") &&
+                catalog.Contains("\"kind\": \"item\"") && catalog.Contains("\"boxPrefab\": 24640") && catalog.Contains("\"starterBelt\": true") && catalog.Contains("\"offers\": []"),
+                "shipped catalog is single-item content");
+            Console.WriteLine("[HeraldClientSmoke] Standalone scroll identity, admission, starter belt and catalog checks passed.");
+        }
         private static string ResolveRepoRoot()
         {
             string explicitRepo = Environment.GetEnvironmentVariable("SAILWIND_HERALD_REPO");
@@ -680,6 +724,27 @@ namespace HeraldClientSmoke
                         !Calls(view, "UnityEngine.GameObject", "CreatePrimitive"),
                         "Native page must not be replaced with a primitive");
 
+                    var catalogType = FindTypeBySimpleName(modAsm, "HeraldScrollCatalog");
+                    Assert(catalogType != null && Calls(catalogType, "SailwindHeraldChat.Core.HeraldScrollContent", "IsOwnPrefab") &&
+                        Calls(catalogType, "SailwindCoop.ModBridge.CoopModBridge", "RegisterHeraldTemplates") &&
+                        Calls(catalogType, "GPButtonInventorySlot", "InsertItem") &&
+                        Calls(catalogType, "SaveablePrefab", "RegisterToSave"),
+                        "stable item, official template and native Solo belt/save path must be wired");
+                    Assert(!Calls(catalogType, "SailwindCoop.ModBridge.CoopModBridge", "TryRequestConsumable"),
+                        "network grants must originate at the WorldServer bootstrap");
+                    var starterTick = catalogType.Methods.Single(m => m.Name == "Tick");
+                    var committedNotice = starterTick.Body.Instructions.Single(i =>
+                        i.Operand is MethodReference called && called.Name == "NotifyAfterCommit");
+                    Assert(!starterTick.Body.ExceptionHandlers.Any(h =>
+                        h.TryStart.Offset <= committedNotice.Offset && (h.TryEnd == null || committedNotice.Offset < h.TryEnd.Offset)),
+                        "post-commit notification is outside Solo rollback try");
+                    foreach (string methodName in new[] { "OnScrollPickup", "OnScrollDrop", "TryHandleScrollAltActivate",
+                        "TryHandleInkClickOnScroll", "TryHandleScrollWheel", "TryOpenNativePage", "HasOwnedScrollAvailable", "RefreshBadges" })
+                    {
+                        Assert(controller.Methods.Single(m => m.Name == methodName).Body.Instructions.Any(i =>
+                            i.Operand is MethodReference called && called.DeclaringType.Name == "HeraldScrollCatalog" && called.Name == "IsChatSurface"),
+                            methodName + " must distinguish Herald from normal manuals");
+                    }
                     // Ensure Core namespace (including nested/compiler-generated types) has zero Unity / BepInEx / HarmonyLib references.
                     foreach (TypeDefinition topType in modAsm.MainModule.Types)
                     {
@@ -693,6 +758,8 @@ namespace HeraldClientSmoke
                 using (var vrAsm = AssemblyDefinition.ReadAssembly(Path.Combine(managedDir, "Oculus.VR.dll"), new ReaderParameters { AssemblyResolver = resolver }))
                 {
                     TypeDefinition scrollType = FindType(gameAsm, "ShipItemScroll");
+                    Assert(HasMethod(scrollType, "OnLoad", 0) && HasField(scrollType, "pages") && HasField(scrollType, "pageCount") && HasField(scrollType, "currentPage") && HasField(scrollType, "tutorialScroll"), "native scroll initialization contract changed");
+                    Assert(HasMethod(FindType(gameAsm, "PrefabsDirectory"), "Start", 0) && HasField(FindType(gameAsm, "PrefabsDirectory"), "directory") && HasField(FindType(gameAsm, "PrefabsDirectory"), "shipItems"), "prefab directory registration contract changed");
                     Assert(HasMethod(scrollType, "OnPickup", 0) &&
                            HasMethod(scrollType, "OnDrop", 0) &&
                            HasMethod(scrollType, "OnScroll", 1) &&
@@ -705,6 +772,16 @@ namespace HeraldClientSmoke
                            HasField(scrollType, "closedMesh"),
                         "ShipItemScroll expected members changed");
 
+                    var saveManager = FindType(gameAsm, "SaveLoadManager");
+                    Assert(HasMethod(saveManager, "LoadGame", 1) && HasMethod(FindType(gameAsm,"StartMenu"), "StartNewGame", 0) &&
+                        HasMethod(FindType(gameAsm, "GPButtonInventorySlot"), "InsertItem", 1) &&
+                        HasMethod(FindType(gameAsm, "SaveablePrefab"), "RegisterToSave", 0),
+                        "native Solo grant and load reset hook signatures");
+                    Assert(saveManager.Methods.Single(m => m.Name == "LoadGame").Body.Instructions.Any(i =>
+                        i.Operand is FieldReference f && f.DeclaringType.Name == "GameState" && f.Name == "modData") &&
+                        saveManager.NestedTypes.SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).Any(i =>
+                        i.Operand is FieldReference f && f.DeclaringType.Name == "GameState" && f.Name == "modData"),
+                        "native load and save both carry the starter marker via GameState.modData");
                     TypeDefinition shipItemType = FindType(gameAsm, "ShipItem");
                     Assert(HasMethod(shipItemType, "OnAltActivate", 0) &&
                            HasMethod(shipItemType, "OnItemClick", 1) &&
@@ -754,7 +831,7 @@ namespace HeraldClientSmoke
                                HasPropertyGetter(tCoop, "PlayingCoop") &&
                                HasPropertyGetter(tCoop, "ModalOverlayOpen") &&
                                HasPropertyGetter(tCoop, "Players") &&
-                               HasPropertyGetter(tCoop, "Net") &&
+                               (HasPropertyGetter(tCoop, "Net") || HasMethod(tBridgeEntry, "GetSessionPeerNetIds", 1)) &&
                                HasField(tCoop, "_moneyHand"),
                             "CoopBehaviour reflected members missing");
 

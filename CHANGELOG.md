@@ -2,6 +2,11 @@
 
 All notable changes to **SailwindHeraldChat** will be documented in this file.
 
+## [Unreleased]
+
+- Added a standalone Herald Scroll item with its own save identity, leaving vanilla manuals unchanged.
+- Opt-in World Content catalog provides one authoritative scroll per player in a free belt slot; Solo uses a native per-save starter marker.
+
 ## [0.1.2] - 2026-12-22
 
 ### Changed

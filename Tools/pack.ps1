@@ -137,6 +137,7 @@ New-PosixZip -ZipPath $thunderstoreZip -Entries @{
     'CHANGELOG.md'             = (Join-Path $repo 'CHANGELOG.md')
     'LICENSE'                  = (Join-Path $repo 'LICENSE')
     'SailwindHeraldChat.dll'   = $clientDll
+    'world-content.herald-scroll.json' = (Join-Path $repo 'world-content.herald-scroll.json')
 }
 
 $clientZip = Join-Path $distDir "$modName-$version.zip"
@@ -147,6 +148,7 @@ New-PosixZip -ZipPath $clientZip -Entries @{
     'CHANGELOG.md'                                             = (Join-Path $repo 'CHANGELOG.md')
     'LICENSE'                                                  = (Join-Path $repo 'LICENSE')
     'BepInEx/plugins/SailwindHeraldChat/SailwindHeraldChat.dll' = $clientDll
+    'world-content.herald-scroll.json' = (Join-Path $repo 'world-content.herald-scroll.json')
 }
 
 $serverZip = Join-Path $distDir "$modName-ServerPlugin-$version.zip"
@@ -155,6 +157,7 @@ New-PosixZip -ZipPath $serverZip -Entries @{
     'server_plugins/SailwindHeraldChat.ServerPlugin.plugin.json' = $serverManifest
     'server_plugins/SailwindHeraldChat.README.md'                = (Join-Path $repo 'README.md')
     'server_plugins/SailwindHeraldChat.LICENSE'                  = (Join-Path $repo 'LICENSE')
+    'world-content.herald-scroll.json' = (Join-Path $repo 'world-content.herald-scroll.json')
 }
 
 Write-Host "Packaging complete."

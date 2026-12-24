@@ -18,21 +18,34 @@
 
 ---
 
-**Sailwind Herald Chat** replaces immersion-breaking chat windows with something that belongs on a wooden deck: a real **parchment scroll**. Hold a scroll in your hand or leave it on your cabin desk — messages appear directly on the parchment itself, and a **red wax seal** appears on a nearby scroll whenever you have unread messages.
+**Sailwind Herald Chat** replaces immersion-breaking chat windows with something that belongs on a wooden deck: a separate **Herald Scroll** item. Hold a Herald Scroll in your hand or leave it on your cabin desk — messages appear directly on the parchment itself, and a **red wax seal** appears on a nearby scroll whenever you have unread messages.
 
 Use it to stay in touch across the seas with **SailwindCoop**, or try it **solo** as a quick in-game voyage notebook.
 
 ---
 
+## Standalone Herald Scroll setup
+
+The Herald Scroll is a new physical item with its own save identity (24640), not another page on a Sailing Manual. It uses the game's own scroll mesh and pickup/drop behavior; no game assets are redistributed.
+
+- **Solo:** a Herald Scroll is issued into the first free belt slot once per save. Make room if your belt is full. The item and issuance marker are stored together in the native save; solo notes remain session-local.
+- **Dedicated and Embedded:** the owner must use a compatible SailwindCoop build supporting World Content schema 3 starter belt grants. Install the supplied [world-content.herald-scroll.json](world-content.herald-scroll.json) as **`world-content.v1.json`** in the stopped world's directory. Every client must set `EnableScrollWorldContent=true` in the Herald section of the BepInEx config before starting the game. The WorldServer assigns one scroll to each authenticated player, directly into a free belt slot before bootstrap, without payment or a client spawn request. If your belt is full, free a slot and reconnect; nothing is displaced. Dropping, giving away or losing your first scroll does not grant another.
+- **Old multiplayer worlds:** leave the setting off. The prior optional right-click manual chat remains available only in legacy multiplayer mode, with an explanatory notice. Solo and the new content mode never turn manuals into chat. The chat wire schema is unchanged.
+- The content declaration is process-wide. Ordinary Embedded New/From Solo without a provisioned catalog is unsupported when content mode is enabled. Start an existing/provisioned world with the exact catalog and pin, or turn the setting off and restart. Missing catalog admission is deliberately refused; no silent world mutation or automatic import takes place.
+- **Existing worlds:** back up first. A world without a World Content pin may add this catalog if the saved prefab slot is unused. Never overwrite or merge an existing pinned catalog without an explicitly supported migration; the WorldServer validates its exact bytes. Keep the catalog with the world and backups. Removing the mod/catalog from a save containing this item is not supported. The importer refuses a marked Solo starter item rather than silently dropping it, until a catalog-aware import is implemented. Older server executables cannot replay the new starter-belt WAL operation; back up the world before activating it, and do not downgrade a world that has issued starter items.
+- The server's existing Herald chat plugin remains optional for Dedicated history/policies; it does not mint the scroll. Embedded issuance uses the same WorldServer, while chat retains the existing Embedded peer-routed fallback through Mod API. No new Classic P2P gameplay path is added.
+
+Live testing is required for pickup, belt, drop, rejoin, restart, full belt, and a vanilla manual remaining unchanged in Solo and the new content mode.
+
 ## ✨ Features
 
-- 📜 **No Floating Chat Boxes** — Messages render directly on the scroll's own page. Close Herald and your scroll goes right back to normal.
+- 📜 **No Floating Chat Boxes** — Messages render directly on the scroll's own page. Close Herald and the scroll returns to its blank parchment. Vanilla manuals are untouched in Solo and the new content mode.
 - 🔴 **Unread Wax Seal & Alerts** — A pulsing red wax seal marks unread messages on nearby scrolls, paired with optional parchment rustle sounds.
 - 🌍 **World, Region & Crew Channels** — Broadcast across the whole sea, hail nearby sailors in your archipelago, or message your crew privately.
 - 🪶 **Hand or Desk Writing** — Right-click a scroll in your hand, or hold a purchased **Ink Set** and click a scroll resting on your desk.
 - 🌐 **Write in Your Language** — Full support for English, Cyrillic, Chinese, Japanese, and Korean (including system IME and copy-paste).
-- 📓 **Works Solo Too** — Sailing alone? Any purchased scroll works as a temporary scratchpad for the current session.
-- 🤝 **Friend-Friendly Multiplayer** — Works in P2P co-op and on dedicated servers. Friends who don't have Herald installed can still play with you without any issues.
+- 📓 **Works Solo Too** — Sailing alone? Your Herald Scroll works as a temporary scratchpad for the current session.
+- 🤝 **Friend-Friendly Multiplayer** — Works with WorldServer on Dedicated and Embedded worlds using the matching content catalog. Ordinary multiplayer worlds still permit connections and legacy chat, but cannot issue or restore the new item without matching support.
 
 ---
 
@@ -40,8 +53,8 @@ Use it to stay in touch across the seas with **SailwindCoop**, or try it **solo*
 
 Already installed? Jump straight in:
 
-1. Buy a **scroll** in-game and hold it in your hand.
-2. **Right-click** the scroll to open Herald.
+1. Take the new **Herald Scroll** from your belt and hold it.
+2. The chat opens when you pick it up; **right-click** to toggle it.
 3. Press <kbd>Enter</kbd>, type your message, and press <kbd>Enter</kbd> again to send.
 
 ---
@@ -68,7 +81,7 @@ Already installed? Jump straight in:
 
 ## ✉️ How to Chat
 
-1. **Open a scroll:** Buy a scroll, pick it up, and **right-click** it. If the scroll is on a desk, hold a purchased **Ink Set** and click the scroll to start writing right away.
+1. **Open a scroll:** Pick up the Herald Scroll issued to your belt. **Right-click** to toggle chat. If the scroll is on a desk, hold a purchased **Ink Set** and click the scroll to start writing right away.
 2. **Pick a channel:** Press <kbd>Tab</kbd> to switch channels, or press <kbd>F5</kbd> on desktop to show your mouse cursor and click a tab on the scroll.
 3. **Write and send:** Press <kbd>Enter</kbd> if you aren't already typing, check the destination shown above the writing area, type your message, and press <kbd>Enter</kbd> to send.
 
@@ -115,7 +128,7 @@ Scroll buttons and labels are in English, while messages support multiple script
 ## 🛠️ Troubleshooting
 
 - **Right-click on a scroll does nothing**
-  Make sure the scroll is **purchased** (not a shop display item) and you are holding it. Check `BepInEx/LogOutput.log` for `[HeraldChat] Initialized` — if it's missing, double-check the DLL path in [Installation](#-installation).
+  Make sure you are holding the **Herald Scroll** issued to your belt (legacy multiplayer can still use a manual). Check `BepInEx/LogOutput.log` for `[HeraldChat] Initialized` — if it's missing, double-check the DLL path in [Installation](#-installation).
 - **Nobody sees my messages**
   Verify that you're in the same co-op session and channel, and that both players have Herald installed. If playing on a strict-item server, make sure you have the required items (**Ink Set** / **Totem**) nearby.
 - **The Crew tab is unavailable**
@@ -141,7 +154,8 @@ BepInEx/config/com.pander33.sailwind.heraldchat.cfg
 Under `[Herald]`, you can change `PointerToggleKey = F5` to any other key (or `None` to disable the cursor shortcut), and toggle these options between `true` and `false`:
 
 - `EnableSoundAlerts` — play parchment rustle sounds for incoming messages.
-- `AllowSoloScrollNotes` — allow using scrolls as temporary notes in solo play.
+- `AllowSoloScrollNotes` — allow using the Herald Scroll as temporary notes in solo play.
+- `EnableScrollWorldContent` — opt in to the matching WorldServer starter-item catalog before starting the game; off preserves legacy multiplayer chat.
 
 Save the file and restart Sailwind. *(Legacy `UseParchmentOverlay` and `EnableToastHints` settings are ignored — messages always appear directly on the scroll without top-of-screen toast notifications.)*
 

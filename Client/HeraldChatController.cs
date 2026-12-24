@@ -164,7 +164,7 @@ namespace SailwindHeraldChat.Client
         }
 
         public bool IsHeraldScroll(ShipItemScroll scroll)
-            => scroll != null && _heraldScrollIds.Contains(scroll.GetInstanceID());
+            => HeraldScrollCatalog.IsChatSurface(scroll) && _heraldScrollIds.Contains(scroll.GetInstanceID());
 
         public bool CanUseHeraldInCurrentMode()
         {
@@ -186,15 +186,17 @@ namespace SailwindHeraldChat.Client
 
         public void OnScrollPickup(ShipItemScroll scroll)
         {
-            if (scroll == null || !scroll.sold || scroll.held == null) return;
+            if (!HeraldScrollCatalog.IsChatSurface(scroll) || !scroll.sold || scroll.held == null) return;
             if (_overlayOpen) CloseNativePage(PageCloseReason.ScrollPickedUp, vanillaTransition: IsHeraldScroll(scroll));
             _heldScroll = scroll;
             _deskScroll = null;
+            if (HeraldScrollCatalog.IsScroll(scroll) && CanUseHeraldInCurrentMode() && IsGameplayUiClearForScrollInput() && (_model.ChatEnabled || _model.EntryCount > 0))
+                TryOpenNativePage(scroll, null, focusInput: false);
         }
 
         public void OnScrollDrop(ShipItemScroll scroll)
         {
-            if (scroll == null) return;
+            if (!HeraldScrollCatalog.IsChatSurface(scroll)) return;
             if (_heraldScrollIds.Contains(scroll.GetInstanceID()))
                 CloseNativePage(PageCloseReason.ScrollDropped, vanillaTransition: true);
             if (_heldScroll == scroll) _heldScroll = null;
@@ -204,7 +206,7 @@ namespace SailwindHeraldChat.Client
 
         public bool TryHandleScrollAltActivate(ShipItemScroll scroll)
         {
-            if (scroll == null || !scroll.sold || !CanUseHeraldInCurrentMode()) return false;
+            if (!HeraldScrollCatalog.IsChatSurface(scroll) || !scroll.sold || !CanUseHeraldInCurrentMode()) return false;
             // More than one input adapter can deliver the same native press.
             int scrollId = scroll.GetInstanceID();
             if (_rmbConsumedFrame == Time.frameCount && _rmbConsumedScrollId == scrollId) return true;
@@ -227,7 +229,7 @@ namespace SailwindHeraldChat.Client
 
         public bool TryHandleInkClickOnScroll(ShipItemScroll scroll, ShipItemInkSet ink)
         {
-            if (scroll == null || ink == null || !scroll.sold || !ink.sold ||
+            if (!HeraldScrollCatalog.IsChatSurface(scroll) || ink == null || !scroll.sold || !ink.sold ||
                 !CanUseHeraldInCurrentMode() || !CanStartComposing() ||
                 (!_model.ChatEnabled && _model.EntryCount == 0))
                 return false;
@@ -238,7 +240,7 @@ namespace SailwindHeraldChat.Client
         public bool TryHandleScrollWheel(ShipItemScroll scroll, float input)
         {
             if (!_overlayOpen || _overlaySuspendedByExternalUi ||
-                scroll == null || !_nativePage.IsBoundTo(scroll) || !IsGameplayUiClearForScrollInput())
+                !HeraldScrollCatalog.IsChatSurface(scroll) || !_nativePage.IsBoundTo(scroll) || !IsGameplayUiClearForScrollInput())
                 return false;
 
             if (_wheelHandledThisFrame == Time.frameCount) return true;
@@ -1098,6 +1100,7 @@ namespace SailwindHeraldChat.Client
 
         private bool TryOpenNativePage(ShipItemScroll scroll, ShipItemInkSet ink, bool focusInput)
         {
+            if (!HeraldScrollCatalog.IsChatSurface(scroll)) return false;
             CloseNativePage(PageCloseReason.SwitchingScroll);
             if (scroll.held == null)
                 _deskScroll = scroll;
@@ -1938,7 +1941,7 @@ namespace SailwindHeraldChat.Client
             {
                 for (int i = 0; i < slots.Length; i++)
                 {
-                    if (slots[i] != null && slots[i].currentItem is ShipItemScroll sc && sc.sold)
+                    if (slots[i] != null && slots[i].currentItem is ShipItemScroll sc && HeraldScrollCatalog.IsChatSurface(sc) && sc.sold)
                         return true;
                 }
             }
@@ -1949,7 +1952,7 @@ namespace SailwindHeraldChat.Client
             HeraldItemTracker.SnapshotRelevant(_itemScratch);
             for (int i = 0; i < _itemScratch.Count; i++)
             {
-                if (!(_itemScratch[i] is ShipItemScroll scroll) || !scroll.sold) continue;
+                if (!(_itemScratch[i] is ShipItemScroll scroll) || !HeraldScrollCatalog.IsChatSurface(scroll) || !scroll.sold) continue;
                 if (scroll.held != null) return true;
                 if (localBoat != null && scroll.currentActualBoat == localBoat) return true;
                 if (observer != null && (scroll.transform.position - observer.position).sqrMagnitude <= 18f * 18f)
@@ -1974,7 +1977,7 @@ namespace SailwindHeraldChat.Client
 
             for (int i = 0; i < _itemScratch.Count; i++)
             {
-                if (!(_itemScratch[i] is ShipItemScroll scroll)) continue;
+                if (!(_itemScratch[i] is ShipItemScroll scroll) || !HeraldScrollCatalog.IsChatSurface(scroll)) continue;
                 int id = scroll.GetInstanceID();
                 aliveScrolls.Add(id);
 

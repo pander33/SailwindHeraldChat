@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Collections.Generic;
 using BepInEx.Logging;
 using HarmonyLib;
 using SailwindHeraldChat.ModBridge;
@@ -18,6 +19,14 @@ namespace SailwindHeraldChat.Client
             int installed = 0;
             int total = 0;
 
+            installed += TryPatch(harmony, log, ref total, typeof(SaveLoadManager), "LoadGame", new[] { typeof(int) },
+                prefix: nameof(PreNativeLoad), postfix: nameof(PostNativeLoad));
+            installed += TryPatch(harmony, log, ref total, typeof(StartMenu), "StartNewGame", Type.EmptyTypes,
+                prefix: nameof(PreStartNewGame), postfix: nameof(PostStartNewGame));
+            installed += TryPatch(harmony, log, ref total, typeof(PrefabsDirectory), "Start", Type.EmptyTypes,
+                prefix: nameof(PrepareScrollDirectory), postfix: nameof(BindScrollDirectory));
+            installed += TryPatch(harmony, log, ref total, typeof(ShipItemScroll), "OnLoad", Type.EmptyTypes,
+                prefix: nameof(PreScrollLoad));
             installed += TryPatch(harmony, log, ref total, typeof(ShipItemScroll), "OnPickup", Type.EmptyTypes,
                 postfix: nameof(PostScrollPickup));
             installed += TryPatch(harmony, log, ref total, typeof(ShipItemScroll), "OnDrop", Type.EmptyTypes,
@@ -87,6 +96,45 @@ namespace SailwindHeraldChat.Client
             }
         }
 
+        private static void PreNativeLoad(out Dictionary<string, string> __state)
+        {
+            __state = GameState.modData;
+            try { __state = HeraldScrollCatalog.Active?.BeforeNativeLoad() ?? __state; }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogError("Herald Scroll load lifecycle: " + e.Message); }
+        }
+
+        private static void PostNativeLoad(Dictionary<string, string> __state, bool __runOriginal)
+        {
+            try { HeraldScrollCatalog.Active?.AfterNativeLoad(__state, __runOriginal); }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogError("Herald Scroll load lifecycle: " + e.Message); }
+        }
+
+        private static void PreStartNewGame(out bool __state) => __state = GameState.playing;
+
+        private static void PostStartNewGame(bool __state, bool __runOriginal)
+        {
+            try { HeraldScrollCatalog.Active?.AfterStartNewGame(__runOriginal, __state); }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogError("Herald Scroll new world: " + e.Message); }
+        }
+        private static void PrepareScrollDirectory(PrefabsDirectory __instance)
+        {
+            try { HeraldScrollCatalog.Active?.PrepareDirectory(__instance); }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogError("Herald Scroll prefab: " + e.Message); }
+        }
+
+        internal static void BindScrollDirectory(PrefabsDirectory __instance)
+        {
+            try { HeraldScrollCatalog.Active?.BindDirectory(__instance); }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogError("Herald Scroll binding: " + e.Message); }
+        }
+
+        private static bool PreScrollLoad(ShipItemScroll __instance)
+        {
+            if (!HeraldScrollCatalog.IsScroll(__instance)) return true;
+            try { HeraldScrollCatalog.Active?.Initialize(__instance); }
+            catch (Exception e) { HeraldChatPlugin.Log?.LogError("Herald Scroll initialization: " + e.Message); }
+            return false; // Never replace a custom page with tutorial instructions.
+        }
         private static void PostShipItemAwake(ShipItem __instance)
         {
             try { HeraldItemTracker.RegisterIfRelevant(__instance); }
@@ -143,7 +191,7 @@ namespace SailwindHeraldChat.Client
             if (__result) return;
             try
             {
-                if (__0 is ShipItemScroll scroll && scroll.sold)
+                if (__0 is ShipItemScroll scroll && HeraldScrollCatalog.IsChatSurface(scroll) && scroll.sold)
                 {
                     HeraldChatController ctrl = HeraldChatController.Active;
                     if (ctrl != null && ctrl.CanAllowInkClickOnScroll())
@@ -223,7 +271,7 @@ namespace SailwindHeraldChat.Client
 
         private static bool PreGoPointerButtonDown(ref bool __result)
         {
-            if (HeraldChatController.SuppressGameplayFast || HeraldChatController.IsRmbConsumedThisFrame())
+            if (HeraldChatController.SuppressGameplayFast || HeraldChatController.IsRmbConsumedThisFrame() || HeraldScrollCatalog.Active?.PreparingSoloGrant == true)
             {
                 __result = false;
                 return false;
@@ -233,7 +281,7 @@ namespace SailwindHeraldChat.Client
 
         private static bool PreInventoryHotkeysUpdate()
         {
-            if (HeraldChatController.SuppressGameplayFast) return false;
+            if (HeraldChatController.SuppressGameplayFast || HeraldScrollCatalog.Active?.PreparingSoloGrant == true) return false;
             return true;
         }
 

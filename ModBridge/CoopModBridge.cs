@@ -644,6 +644,27 @@ namespace SailwindCoop.ModBridge
             return copy;
         }
 
+        private delegate bool DeclareHeraldContentDel(string guid, uint fingerprint, string[] keys, int[] boxes, int[] units, int[] capacities);
+        private static DeclareHeraldContentDel _heraldDeclare;
+        private static Func<string, GameObject[], bool> _heraldTemplates;
+        private static Func<string, bool> _heraldReady, _heraldNetwork;
+
+        public static bool WorldContentAvailable => EnsureBound() && _heraldDeclare != null &&
+            _heraldTemplates != null && _heraldReady != null && _heraldNetwork != null;
+
+        public static bool IsHeraldNetworkWorld => !EnsureBound() || _heraldNetwork == null ||
+            _heraldNetwork(SailwindHeraldChat.Core.HeraldScrollContent.Guid);
+
+        public bool DeclareHeraldWorldContent()
+        {
+            const int id = SailwindHeraldChat.Core.HeraldScrollContent.Prefab;
+            return WorldContentAvailable &&
+                _heraldDeclare(ModGuid, SailwindHeraldChat.Core.HeraldScrollContent.PrefabFingerprint,
+                    new[] { SailwindHeraldChat.Core.HeraldScrollContent.Key }, new[] { id }, new[] { id }, new[] { 1 });
+        }
+
+        public bool RegisterHeraldTemplates(GameObject[] templates) => WorldContentAvailable && _heraldTemplates(ModGuid, templates);
+        public bool HeraldContentReady => WorldContentAvailable && _heraldReady(ModGuid);
         private static bool EnsureBound()
         {
             if (_bindAttempted) return _bound;
@@ -718,6 +739,10 @@ namespace SailwindCoop.ModBridge
                                    _showToast != null &&
                                    _pickRenderCamera != null &&
                                    _getLocalBoat != null;
+                    _heraldDeclare = TryBindOptional<DeclareHeraldContentDel>(entryType, "DeclareWorldContent");
+                    _heraldTemplates = TryBindOptional<Func<string, GameObject[], bool>>(entryType, "RegisterConsumablePrefabs");
+                    _heraldReady = TryBindOptional<Func<string, bool>>(entryType, "IsConsumableSessionReady");
+                    _heraldNetwork = TryBindOptional<Func<string, bool>>(entryType, "IsConsumableNetworkGame");
                     _bound = true;
                 }
                 catch
