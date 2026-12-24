@@ -70,6 +70,11 @@ $serverManifest = Join-Path $repo 'ServerPlugin\bin\Release\net10.0\SailwindHera
 if (-not (Test-Path $clientDll)) { throw "Missing built client DLL: $clientDll" }
 if (-not (Test-Path $serverDll)) { throw "Missing built server plugin DLL: $serverDll" }
 if (-not (Test-Path $serverManifest)) { throw "Missing server plugin manifest: $serverManifest" }
+$serverAssemblyVersion = [Reflection.AssemblyName]::GetAssemblyName($serverDll).Version.ToString(3)
+$serverPermissionVersion = [string](Get-Content $serverManifest -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if ($serverAssemblyVersion -ne $version -or $serverPermissionVersion -ne $version) {
+    throw "Server plugin assembly ($serverAssemblyVersion) and permission manifest ($serverPermissionVersion) must match release $version"
+}
 
 $distDir = Join-Path $repo 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
