@@ -25,13 +25,14 @@ namespace SailwindHeraldChat
 
         private Harmony _harmony;
         private HeraldScrollCatalog _scrollCatalog;
-        private CoopModBridge _bridge;
+        private CoopModBridge _bridge, _mirrorBridge;
         private HeraldChatController _controller;
         private GameObject _runnerGo;
         private bool _wasPlayingScene;
 
         private ConfigEntry<bool> _cfgSoundAlerts;
         private ConfigEntry<bool> _cfgSoloScrollNotes;
+        private ConfigEntry<bool> _cfgNearbyPageMirror, _cfgNearbyPageViewing;
 
         private void Awake()
         {
@@ -43,6 +44,11 @@ namespace SailwindHeraldChat
             _cfgSoloScrollNotes = Config.Bind("Herald", "AllowSoloScrollNotes", true,
                 "Allow the standalone Herald Scroll to open for local session notes when playing Solo.");
 
+            _cfgNearbyPageMirror = Config.Bind("Herald", "EnableNearbyPageMirroring", false,
+                "Opt in: allow nearby sailors to see your open visible Herald page, including its selected channel and visible draft. A warning appears while sharing.");
+            _cfgNearbyPageViewing = Config.Bind("Herald", "EnableNearbyPageViewing", true,
+                "See the visible Herald pages of nearby sailors who opted in to sharing. Does not publish your own page.");
+
             if (CoopModBridge.IsCoopLoaded)
             {
                 _bridge = new CoopModBridge(
@@ -51,12 +57,18 @@ namespace SailwindHeraldChat
                     ModVersion,
                     HeraldProtocol.SchemaVersion,
                     CoopModBridge.PolicyClientOptional);
+                // Separate optional schema and authenticated Ready handshake;
+                // old servers never receive a private page through chat.
+                _mirrorBridge = new CoopModBridge(HeraldMirrorFrame.ModGuid, "Nearby Herald Page View",
+                    ModVersion, HeraldMirrorFrame.Schema, CoopModBridge.PolicyClientOptional);
             }
 
-            _controller = new HeraldChatController(_bridge, Log)
+            _controller = new HeraldChatController(_bridge, Log, _mirrorBridge)
             {
                 EnableSoundAlerts = () => _cfgSoundAlerts == null || _cfgSoundAlerts.Value,
                 AllowSoloScrollNotes = () => _cfgSoloScrollNotes == null || _cfgSoloScrollNotes.Value,
+                EnableNearbyPageMirroring = () => _cfgNearbyPageMirror != null && _cfgNearbyPageMirror.Value,
+                EnableNearbyPageViewing = () => _cfgNearbyPageViewing == null || _cfgNearbyPageViewing.Value,
             };
 
             bool worldContent = Config.Bind("Herald", "EnableScrollWorldContent", false,

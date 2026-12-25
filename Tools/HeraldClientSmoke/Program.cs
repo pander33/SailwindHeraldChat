@@ -94,6 +94,202 @@ namespace HeraldClientSmoke
             Console.WriteLine("  [PASS] Shared ground page accepted state, remote reader and lifetime");
         }
 
+        private static void TestMirrorTransport()
+        {
+            var sent=new List<HeraldMirrorFrame>();
+            ulong nonce=10;
+            var session=new HeraldMirrorSession(sent.Add,()=>++nonce);
+            var route=new HeraldMirrorRoute(55,7,9);
+            var otherRoute=new HeraldMirrorRoute(55,7,10);
+            var item=new HeraldMirrorItem(111,24640,8);
+            object local=new object(), hand=new object(), remote=new object(), replacement=new object();
+            int captures=0, retired=0;
+            session.WatchRetired += _=>retired++;
+            byte[] body={1,2,3};
+            byte[] Capture(){ captures++; return body; }
+            object Decode(byte[] b)=>b.Length==3 ? new object() : null;
+            HeraldMirrorFrame Reply(HeraldMirrorKind kind,HeraldMirrorFrame request,uint actor=2,
+                ulong token=99,uint life=3,uint? seq=null,byte[] content=null) =>
+                new HeraldMirrorFrame { Kind=kind, Route=route, Challenge=100, Item=request.Item,
+                    Actor=actor, Token=token, Life=life, Seq=seq??request.Seq, Body=content??Array.Empty<byte>() };
+            // No private body before a current route and authenticated Ready.
+            session.SetAuthor(local,hand,item,0); session.Pump(0);
+            Assert(sent.Count==0 && !session.TryPublish(0,Capture) && captures==0,"legacy/no-route no probe or payload");
+            session.SetRoute(route,2,0); session.SetAuthor(local,hand,item,0); session.Pump(0);
+            var probe=sent.Single();
+            byte[] p=probe.Pack();
+            Assert(p.Length==60 && p[0]==1 && p[1]==0 && BitConverter.ToUInt64(p,12)==nonce,
+                "exact server 60-byte Probe golden");
+            Assert(!session.TryPublish(.1f,Capture) && captures==0,"legacy server ignoring Probe never sees visible data");
+            var ready=new HeraldMirrorFrame{ Kind=HeraldMirrorKind.Ready,Route=route,Challenge=nonce,Token=100 };
+            var wire=ready.Pack();
+            Assert(HeraldMirrorFrame.TryReadResponse(wire,out var parsed) && parsed.Token==100 &&
+                !HeraldMirrorFrame.TryReadResponse(wire.Concat(new byte[]{1}).ToArray(),out _) &&
+                !HeraldMirrorFrame.TryReadResponse(wire.Take(59).ToArray(),out _),"strict Ready length and wire shape");
+            parsed.Challenge++; Assert(!session.Receive(parsed,.1f,Decode),"wrong handshake nonce");
+            parsed.Challenge=nonce; parsed.Route=otherRoute;
+            Assert(!session.Receive(parsed,.1f,Decode),"wrong current route");
+            Assert(session.Receive(ready,.2f,Decode),"exact Ready");
+            session.Pump(.2f); var begin=sent.Last();
+            Assert(begin.Kind==HeraldMirrorKind.Begin && begin.Item.Id==item.Id && begin.Challenge==100 &&
+                begin.Token==0 && begin.Life==0 && begin.Seq!=0 && begin.Body.Length==0,"author intent only after Ready");
+            Assert(!session.Receive(Reply(HeraldMirrorKind.ReaderGrant,begin,seq:begin.Seq+1),.21f,Decode),
+                "unrelated grant request");
+            Assert(session.Receive(Reply(HeraldMirrorKind.ReaderGrant,begin),.22f,Decode) &&
+                !session.TryPublish(.23f,Capture) && captures==0,"granted without demand remains private");
+            Assert(!session.Receive(Reply(HeraldMirrorKind.Demand,begin,token:98,seq:1),.23f,Decode) &&
+                session.Receive(Reply(HeraldMirrorKind.Demand,begin,seq:1),.24f,Decode),"exact token demand");
+            Assert(session.TryPublish(.25f,Capture) && sent.Last().Kind==HeraldMirrorKind.Snapshot &&
+                sent.Last().Body.SequenceEqual(body) && captures==1,"only granted/visible demand may capture");
+            body=new byte[]{4,5,6};
+            Assert(!session.TryPublish(.30f,Capture) && captures==1 && session.TryPublish(.46f,Capture),
+                "5Hz maximum, latest changed page");
+            body=new byte[]{4,5,6};
+            Assert(!session.TryPublish(.68f,Capture),"byte-identical page does not send");
+            session.Receive(Reply(HeraldMirrorKind.Demand,begin,seq:0),.7f,Decode);
+            int before=captures;
+            Assert(!session.TryPublish(.90f,Capture) && captures==before,"no demand no private capture");
+            session.Receive(Reply(HeraldMirrorKind.Demand,begin,seq:1),.91f,Decode);
+            Assert(session.TryPublish(.92f,Capture),"new demand reasserts latest unchanged page");
+            session.EndAuthor();
+            Assert(sent.Last().Kind==HeraldMirrorKind.End && sent.Last().Body.Length==0 &&
+                !session.TryPublish(1.2f,Capture) && !session.Receive(Reply(HeraldMirrorKind.Demand,begin,seq:1),1.2f,Decode),
+                "close retires author and stale grant data");
+            // Watch only visible/current exact local item; accepted server view gets immediate ACK.
+            session.BeginWatchScan(); session.MarkWatch(remote,item,1.3f); session.EndWatchScan(); session.Pump(1.3f);
+            var watch=sent.Last();
+            Assert(watch.Kind==HeraldMirrorKind.Watch && watch.Body.Length==0 &&
+                session.Receive(Reply(HeraldMirrorKind.WatchGrant,watch,actor:3,token:101),1.31f,Decode),
+                "exact watcher granted independently of author");
+            var snap=Reply(HeraldMirrorKind.Snapshot,watch,actor:3,token:101,seq:2,content:body);
+            Assert(!session.Receive(Reply(HeraldMirrorKind.Snapshot,watch,actor:4,token:101,seq:2,content:body),1.32f,Decode),
+                "wrong reader identity is not displayed");
+            Assert(session.Receive(snap,1.33f,Decode) && sent.Last().Kind==HeraldMirrorKind.Ack &&
+                sent.Last().Seq==2 && session.TryGetView(remote,item,1.34f,out _,out ulong token,out uint seq) &&
+                token==101 && seq==2 && !session.TryGetView(replacement,item,1.34f,out _,out _,out _),
+                "fresh exact observer snapshot + ACK, no reincarnated object");
+            Assert(!session.Receive(snap,1.35f,Decode),"stale duplicate sequence cannot repaint");
+            session.BeginWatchScan(); session.EndWatchScan();
+            Assert(retired==1 && sent.Last().Kind==HeraldMirrorKind.Unwatch &&
+                !session.TryGetView(remote,item,1.4f,out _,out _,out _) && !session.Receive(snap,1.4f,Decode),
+                "hidden/out-of-scope page clears view immediately");
+            session.SetRoute(otherRoute,2,1.5f); session.Pump(1.5f);
+            Assert(!session.Ready && !session.Receive(ready,1.6f,Decode) && sent.Last().Kind==HeraldMirrorKind.Probe,
+                "new route invalidates old nonce, watcher and writer");
+            // A synthetic editing session: private draft remains in the local
+            // model, but losing visibility/blur/tab terminates the author token.
+            session.SetRoute(route,2,2f); session.Pump(2f);
+            var ready2=new HeraldMirrorFrame{ Kind=HeraldMirrorKind.Ready,Route=route,Challenge=nonce,Token=100 };
+            Assert(!session.Receive(ready,2.01f,Decode) && session.Receive(ready2,2.01f,Decode),
+                "same world/bubble rejoin has a fresh process nonce; old Ready rejected");
+            var owned=new HeraldMirrorItem(item.Id,item.Prefab,9,2);
+            session.SetAuthor(local,hand,owned,2.02f);session.Pump(2.02f);
+            var privateBegin=sent.Last();
+            Assert(session.Receive(Reply(HeraldMirrorKind.ReaderGrant,privateBegin,token:200),2.03f,Decode) &&
+                session.Receive(Reply(HeraldMirrorKind.Demand,privateBegin,token:200,seq:1),2.04f,Decode),"private author granted");
+            byte[] draft={9,8,7};
+            Assert(session.TryPublish(2.05f,()=>draft),"visible opted-in draft");
+            session.EndAuthor(); // blur/tab switch, not deletion of local draft
+            int afterClose=sent.Count;
+            Assert(draft.Length==3 && !session.TryPublish(2.3f,()=>draft) && sent.Count==afterClose &&
+                sent.Last().Kind==HeraldMirrorKind.End,"hidden local draft remains local and old author revoked");
+            session.SetAuthor(local,hand,owned,2.31f);session.Pump(2.31f);
+            var tabBegin=sent.Last();
+            Assert(tabBegin.Seq!=privateBegin.Seq &&
+                !session.Receive(Reply(HeraldMirrorKind.ReaderGrant,privateBegin,token:200),2.32f,Decode),
+                "tab switch reauthorizes; delayed grant from previous private tab rejected");
+            Assert(session.Receive(Reply(HeraldMirrorKind.ReaderGrant,tabBegin,token:201),2.33f,Decode) &&
+                session.Receive(Reply(HeraldMirrorKind.Demand,tabBegin,token:201,seq:1),2.34f,Decode) &&
+                session.TryPublish(2.35f,()=>new byte[]{1,1,1}),"only new visible page can be captured");
+            Assert(!session.TryPublish(2.60f,()=>{session.EndAuthor();return draft;}),
+                "terminal transition during capture cannot publish stale bytes");
+            // Remote hand changes while replica identity stays; revoke before
+            // delayed network Revoke. Exact actor must match the new holder.
+            var handA=new HeraldMirrorItem(item.Id,item.Prefab,10,3);
+            var handB=new HeraldMirrorItem(item.Id,item.Prefab,11,4);
+            session.BeginWatchScan();session.MarkWatch(remote,handA,3f);session.EndWatchScan();session.Pump(3f);
+            var watchA=sent.Last();
+            Assert(session.Receive(Reply(HeraldMirrorKind.WatchGrant,watchA,actor:3,token:202),3.01f,Decode) &&
+                session.Receive(Reply(HeraldMirrorKind.Snapshot,watchA,actor:3,token:202,seq:1,content:draft),3.02f,Decode),
+                "watcher sees current actual holder's visible frame");
+            session.PruneWatches(_=>handB);
+            Assert(!session.TryGetView(remote,handB,3.03f,out _,out _,out _) &&
+                !session.Receive(Reply(HeraldMirrorKind.Snapshot,watchA,actor:3,token:202,seq:2,content:draft),3.03f,Decode),
+                "holder A→B removes old private frame immediately even same native reference");
+            session.BeginWatchScan();session.MarkWatch(remote,handB,3.04f);session.EndWatchScan();session.Pump(3.04f);
+            var watchB=sent.Last();
+            Assert(!session.Receive(Reply(HeraldMirrorKind.WatchGrant,watchB,actor:3,token:203),3.05f,Decode) &&
+                session.Receive(Reply(HeraldMirrorKind.WatchGrant,watchB,actor:4,token:203),3.05f,Decode),
+                "only new actual holder may be the reader");
+            session.PruneWatches(_=>null); // visibility/range observer left
+            Assert(!session.Receive(Reply(HeraldMirrorKind.Snapshot,watchB,actor:4,token:203,seq:1,content:draft),3.06f,Decode) &&
+                !session.TryGetView(remote,handB,3.06f,out _,out _,out _),"outside 12m/hidden item has no cached private frame");
+            session.Clear(false);
+            Assert(!session.Ready && !session.TryPublish(4f,()=>draft),"disconnect withdraws every grant and private frame");
+            session.SetRoute(route,2,4.1f);session.Pump(4.1f);
+            var ready3=new HeraldMirrorFrame{ Kind=HeraldMirrorKind.Ready,Route=route,Challenge=nonce,Token=100 };
+            Assert(session.Receive(ready3,4.11f,Decode),"current rejoin ready");
+            session.SetAuthor(local,hand,owned,4.12f);session.Pump(4.12f);
+            var pendingAuthor=sent.Last();
+            session.EndAuthor();
+            Assert(!session.Receive(Reply(HeraldMirrorKind.ReaderGrant,pendingAuthor,token:300),4.13f,Decode) &&
+                sent.Last().Kind==HeraldMirrorKind.End && sent.Last().Token==300 && sent.Last().Body.Length==0,
+                "late abandoned author grant is promptly released without publishing");
+            session.SetAuthor(local,hand,owned,4.14f);session.Pump(4.14f);
+            var freshAuthor=sent.Last();int prior=sent.Count;
+            Assert(!session.Receive(Reply(HeraldMirrorKind.ReaderGrant,pendingAuthor,token:300),4.15f,Decode) &&
+                sent.Count==prior,"late old grant must not terminate fresh same-item intent");
+            Assert(session.Receive(Reply(HeraldMirrorKind.ReaderGrant,freshAuthor,token:301),4.16f,Decode) &&
+                session.Receive(Reply(HeraldMirrorKind.Demand,freshAuthor,token:301,seq:1),4.17f,Decode) &&
+                session.TryPublish(4.18f,()=>draft),"publish current disclosed page");
+            Assert(!session.StopIfCaptureLost(true) && session.StopIfCaptureLost(false) &&
+                sent.Last().Kind==HeraldMirrorKind.End && !session.HasPublishedFrame,
+                "loss of cache before next 5Hz slot immediately retires author's last private page");
+            session.BeginWatchScan();session.MarkWatch(remote,handA,4.2f);session.EndWatchScan();session.Pump(4.2f);
+            var pendingWatch=sent.Last();session.RemoveWatch(remote);
+            Assert(!session.Receive(Reply(HeraldMirrorKind.WatchGrant,pendingWatch,actor:3,token:302),4.21f,Decode) &&
+                sent.Last().Kind==HeraldMirrorKind.Unwatch && sent.Last().Token==302 && sent.Last().Body.Length==0,
+                "late abandoned watch grant immediately unwatches, never displays");
+            session.BeginWatchScan();session.MarkWatch(remote,handA,4.22f);session.EndWatchScan();session.Pump(4.22f);
+            var freshWatch=sent.Last();prior=sent.Count;
+            Assert(!session.Receive(Reply(HeraldMirrorKind.WatchGrant,pendingWatch,actor:3,token:302),4.23f,Decode) &&
+                sent.Count==prior,"fresh watch for same item is never killed by old grant");
+            Assert(session.Receive(Reply(HeraldMirrorKind.WatchGrant,freshWatch,actor:3,token:303),4.24f,Decode) &&
+                session.Receive(Reply(HeraldMirrorKind.Snapshot,freshWatch,actor:3,token:303,seq:1,content:draft),4.25f,Decode),
+                "fresh visible watcher gets view");
+            Assert(!session.RevalidateWatch(remote,handB,4.26f) &&
+                sent.Last().Kind==HeraldMirrorKind.Unwatch && !session.TryGetView(remote,handB,4.26f,out _,out _,out _),
+                "direct callback revalidation retires the old exact watcher immediately");
+            Assert(HeraldMirrorSession.IsEffectiveTexture(true,true,true,false,true,false) &&
+                !HeraldMirrorSession.IsEffectiveTexture(true,false,true,false,true,false) &&
+                !HeraldMirrorSession.IsEffectiveTexture(true,true,false,false,true,false) &&
+                HeraldMirrorSession.IsEffectiveTexture(false,false,false,false,true,true) &&
+                !HeraldMirrorSession.IsEffectiveTexture(false,false,false,true,true,true) &&
+                !HeraldMirrorSession.IsEffectiveTexture(false,false,false,false,false,true),
+                "only actual indexed owned RT or unobstructed exact material fallback can be shared");
+            session.BeginWatchScan();session.MarkWatch(remote,handB,4.27f);session.EndWatchScan();session.Pump(4.27f);
+            var teardownWatch=sent.Last();
+            Assert(session.Receive(Reply(HeraldMirrorKind.WatchGrant,teardownWatch,actor:4,token:304),4.28f,Decode) &&
+                session.Receive(Reply(HeraldMirrorKind.Snapshot,teardownWatch,actor:4,token:304,seq:1,content:draft),4.29f,Decode),
+                "cached private watcher before teardown");
+            session.ClearWithRouteWitness(true,()=>throw new InvalidOperationException("test route unavailable"));
+            Assert(!session.Ready && !session.TryGetView(remote,handB,4.3f,out _,out _,out _),
+                "throwing route witness always clears private cache/token");
+            session.SetRoute(route,2,4.4f);session.Pump(4.4f);
+            Assert(!session.Receive(ready3,4.41f,Decode),"same numeric route cannot reuse old Ready after teardown exception");
+            bool called=false;
+            session.ClearWithRouteWitness(false,()=>{ called=true; return true; });
+            Assert(!called && !session.Ready,"session-ended cleanup never consults a departed route accessor");
+            object oldComponent=new object(), newComponent=new object(), oldTexture=new object(), newTexture=new object();
+            Assert(HeraldMirrorSession.MatchesRetiringMaterialLease(77,77,oldComponent,oldComponent,oldTexture,oldTexture,true) &&
+                !HeraldMirrorSession.MatchesRetiringMaterialLease(77,77,oldComponent,newComponent,oldTexture,oldTexture,true) &&
+                !HeraldMirrorSession.MatchesRetiringMaterialLease(77,77,oldComponent,oldComponent,oldTexture,newTexture,true) &&
+                !HeraldMirrorSession.MatchesRetiringMaterialLease(77,78,oldComponent,oldComponent,oldTexture,oldTexture,true) &&
+                !HeraldMirrorSession.MatchesRetiringMaterialLease(77,77,oldComponent,oldComponent,oldTexture,oldTexture,false),
+                "destroyed component's retained reference retires only exact mirrored material on captured ID, never a replacement/public lease");
+            Console.WriteLine("  [PASS] mirror exact Ready/grant/demand/token, 5Hz, stale frames and visibility reset");
+        }
+
         private static int Main(string[] args)
         {
             try
@@ -103,6 +299,11 @@ namespace HeraldClientSmoke
                 Console.WriteLine("[HeraldClientSmoke] repo=" + repoRoot);
                 Console.WriteLine("[HeraldClientSmoke] sailwind=" + sailwindDir);
 
+                if (args != null && args.Contains("--view-render-only"))
+                {
+                    HeraldViewRenderSmoke.Run();
+                    return 0;
+                }
                 if (args != null && args.Contains("--public-page-only"))
                 {
                     HeraldPublicPageSmoke.Run();
@@ -112,12 +313,14 @@ namespace HeraldClientSmoke
                 RunStandaloneScrollTests(repoRoot);
                 TestReleasedHeraldProjection();
                 TestSharedGroundProjection();
+                TestMirrorTransport();
                 RunMiniJsonAndConfigTests();
                 RunProtocolTests();
                 RunEngineTests();
                 RunModelAndLayoutTests();
                 RunUnreadChannelTests();
                 HeraldPublicPageSmoke.Run();
+                HeraldViewRenderSmoke.Run();
                 RunPageInteractionTests();
                 RunCecilAndSymbolAudits(repoRoot, sailwindDir);
                 RunSoloBridgeTest();
@@ -1054,6 +1257,71 @@ namespace HeraldClientSmoke
                     var scrollIdentity = catalogType.Methods.Single(m => m.Name == "IsScroll");
                     Assert(scrollIdentity.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsOwnPrefab"),
                         "all scroll paths use the stable prefab plus marker identity, independent of topology");
+                    var mirrorClient = FindTypeBySimpleName(modAsm, "HeraldMirrorClient");
+                    var mirrorSession = FindTypeBySimpleName(modAsm, "HeraldMirrorSession");
+                    var observerPages = FindTypeBySimpleName(modAsm, "HeraldPublicPageProjection");
+                    var pluginEntry = FindTypeBySimpleName(modAsm, "HeraldChatPlugin");
+                    var awake = pluginEntry.Methods.Single(m => m.Name == "Awake");
+                    Assert(awake.Body.Instructions.Any(i => Equals(i.Operand, "EnableNearbyPageMirroring") &&
+                            i.Next.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_0) &&
+                        awake.Body.Instructions.Any(i => Equals(i.Operand, "EnableNearbyPageViewing") &&
+                            i.Next.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_1),
+                        "author is explicit opt-in; observing opted-in pages does not publish");
+                    Assert(CallsHerald(controller,"CurrentMirrorReader","get_MirrorPublishingEnabled") &&
+                        CallsHerald(controller,"CurrentMirrorReader","IsExactLocalHeld") &&
+                        CallsHerald(controller,"CurrentMirrorReader","TryGetSharedGround") &&
+                        CallsHerald(controller,"CurrentMirrorReader","HasEffectiveLiveTexture") &&
+                        CallsHerald(nativePage,"HasEffectiveLiveTexture","GetPropertyBlock") &&
+                        CallsHerald(nativePage,"HasEffectiveLiveTexture","get_mainTexture") &&
+                        CallsHerald(nativePage,"HasEffectiveLiveTexture","get_isVisible") &&
+                        !CallsHerald(nativePage,"HasEffectiveLiveTexture","SetPropertyBlock") &&
+                        !CallsHerald(nativePage,"HasEffectiveLiveTexture","set_mainTexture") &&
+                        CallsHerald(controller,"CurrentMirrorReader","get_isVisible") &&
+                        CallsHerald(mirrorClient,"CurrentWatch","get_MirrorWatchingEnabled"),
+                        "authors and watchers independently require active visible exact native lease");
+                    foreach(string releasePath in new[]{"CloseNativePage","SuspendNativePage","TryPresentNativePage",
+                        "OnOverlayTabSelected","OnOverlayFocusChanged","OnOverlayInputEscapeConsumed","OnOverlayDraftChanged","OnOverlaySubmitRequested"})
+                        Assert(CallsHerald(controller,releasePath,"EndReader"),releasePath+" revokes older private view before transition");
+                    foreach(string clearPath in new[]{"Clear","HandleLostFocus"})
+                        Assert(controller.Methods.Single(m=>m.Name==clearPath).Body.Instructions.Any(i=>
+                            i.Operand is MethodReference c && c.DeclaringType.Name=="HeraldMirrorClient" && c.Name=="Clear"),
+                            clearPath+" clears all author/watcher grants and painter cache");
+                    Assert(CallsHerald(controller,"ReleaseObserverPage","RemoveWatch") &&
+                        CallsHerald(controller,"OnScrollDrop","RemoveWatch") && CallsHerald(controller,"OnScrollPickup","RemoveWatch") &&
+                        CallsHerald(observerPages,"Tick","BeginMirrorWatchScan") && CallsHerald(observerPages,"Tick","EndMirrorWatchScan") &&
+                        CallsHerald(observerPages,"Tick","ObserveMirrorWatch") &&
+                        CallsHerald(observerPages,"IsVisibleMirrorCandidate","get_isVisible") &&
+                        CallsHerald(observerPages,"ReapplyExisting","TryGetExistingMirrorTexture") &&
+                        !CallsHerald(observerPages,"ReapplyExisting","TryGetMirrorTexture"),
+                        "only visible native candidates are watched; ordinary repaint cannot recreate a hidden/private texture");
+                    Assert(CallsHerald(mirrorClient,"OnPacket","TryReadResponse") &&
+                        CallsHerald(mirrorClient,"OnPacket","Refresh") &&
+                        CallsHerald(mirrorClient,"OnPacket","Receive") &&
+                        CallsHerald(mirrorClient,"Decode","TryDecode") &&
+                        CallsHerald(mirrorClient,"Refresh","PruneWatches") &&
+                        CallsHerald(mirrorClient,"Tick","MayCapture") &&
+                        CallsHerald(mirrorClient,"Tick","TryPublish") &&
+                        CallsHerald(mirrorClient,"Tick","StopIfCaptureLost") &&
+                        CallsHerald(mirrorClient,"TryGetMirrorTexture","RevalidateWatch") &&
+                        CallsHerald(mirrorClient,"Capture","TryCaptureVisiblePage") &&
+                        CallsHerald(mirrorClient,"Capture","TryGetReader") &&
+                        CallsHerald(mirrorClient,"Capture","CanCaptureExact") &&
+                        CallsHerald(mirrorClient,"Clear","ClearWithRouteWitness") &&
+                        CallsHerald(mirrorClient,"Capture","EndReader") &&
+                        CallsHerald(mirrorClient,"Send","Pack") &&
+                        CallsHerald(mirrorClient,"Send","SendPacket"),
+                        "independent transport accepts only bounded fresh grants, visible payload, exact reply/decode, and cancels unrepresentable capture");
+                    var destroyMirroredPage=mirrorClient.Methods.Single(m=>m.Name=="DestroyPaint").Body.Instructions;
+                    Assert(destroyMirroredPage.First(i=>i.Operand is MethodReference c && c.Name=="ReleaseMirroredLease").Offset <
+                        destroyMirroredPage.First(i=>i.Operand is MethodReference c && c.Name=="Dispose").Offset &&
+                        CallsHerald(observerPages,"ReleaseMirroredLease","MatchesRetiringMaterialLease") &&
+                        CallsHerald(observerPages,"ReleaseMirroredLease","ReleaseId"),
+                        "restore exact captured material before destroying private mirror RT, including fake-null component");
+                    Assert(CallsHerald(mirrorSession,"TryPublish","MayCapture") &&
+                        CallsHerald(mirrorSession,"Receive","SamePhysical") &&
+                        CallsHerald(mirrorSession,"SetRoute","Clear") &&
+                        CallsHerald(mirrorSession,"PruneWatches","SameCustody"),
+                        "rate, freshness, custody and route fences remain in Unity-free transport");
                     // Ensure Core namespace (including nested/compiler-generated types) has zero Unity / BepInEx / HarmonyLib references.
                     foreach (TypeDefinition topType in modAsm.MainModule.Types)
                     {

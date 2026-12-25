@@ -515,6 +515,24 @@ namespace SailwindHeraldChat.Client
             => texture != null && ReferenceEquals(texture, _renderedTexture) &&
                (!(texture is RenderTexture rt) || rt.IsCreated());
 
+        // Read-only ownership fence for mirroring: the actual native page
+        // must still sample our live RT after any other renderer callback.
+        // Never repair or claim a property block merely because we want to share.
+        internal bool HasEffectiveLiveTexture(ShipItemScroll scroll,Texture texture)
+        {
+            if (!IsBoundTo(scroll) || !HasLiveTexture(texture) || !_renderer.enabled ||
+                !_renderer.gameObject.activeInHierarchy || !_renderer.isVisible || _material == null ||
+                _renderer.sharedMaterial != _material) return false;
+            _slotProbe ??= new MaterialPropertyBlock();
+            _renderer.GetPropertyBlock(_slotProbe, PageMaterialSlot);
+            if (_isolatedTexture)
+                return HeraldMirrorSession.IsEffectiveTexture(true, _ownsIndexedBlock,
+                    _slotProbe.GetTexture(MainTexture) == texture, false, true, false);
+            if (_slotProbe.isEmpty) _renderer.GetPropertyBlock(_slotProbe);
+            return HeraldMirrorSession.IsEffectiveTexture(false, false, false,
+                _slotProbe.GetTexture(MainTexture) != null, true, _material.mainTexture == texture);
+        }
+
         private bool EnsureBoundVisuals()
         {
             if (!IsBoundTo(_scroll) || !_renderer.gameObject.activeInHierarchy || _renderedTexture == null ||

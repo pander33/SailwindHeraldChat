@@ -23,6 +23,7 @@ namespace SailwindHeraldChat.Client
             public Material Material;
             public Texture Texture;
             public Texture OriginalTexture;
+            public bool Mirror; // private display lease; never retained while hidden
         }
 
         private readonly HeraldPublicPageTexture _baker = new HeraldPublicPageTexture();
@@ -41,6 +42,7 @@ namespace SailwindHeraldChat.Client
         {
             if (now < _nextPollAt) return;
             _nextPollAt = now + PollSeconds;
+            controller.BeginMirrorWatchScan();
             try
             {
                 _observer = CoopRuntimeInterop.ResolveLocalObserverTransform(bridge);
@@ -58,13 +60,24 @@ namespace SailwindHeraldChat.Client
                     // nearby, but do not bake, allocate or repaint out of view.
                     if (!HeraldPublicPagePolicy.MayBake(renderer.isVisible))
                     {
-                        if (KeepInvisibleLease(id, scroll, renderer)) _seen.Add(id);
+                        if (_leases.TryGetValue(id, out Lease hidden) && hidden.Mirror)
+                        {
+                            controller.RemoveMirrorWatch(scroll);
+                            ReleaseId(id);
+                        }
+                        else if (KeepInvisibleLease(id, scroll, renderer)) _seen.Add(id);
                         continue;
                     }
                     if (!TryGetBorrowableMaterial(id, scroll, renderer, out _)) continue;
-                    if (texture == null) texture = _baker.EnsureRendered(model);
-                    if (texture == null) { ReleaseAll(); return; }
-                    if (TryBind(id, scroll, renderer, texture)) _seen.Add(id);
+                    controller.ObserveMirrorWatch(scroll);
+                    bool mirrored = controller.TryGetMirrorTexture(scroll, out Texture desired);
+                    if (!mirrored)
+                    {
+                        if (texture == null) texture = _baker.EnsureRendered(model);
+                        if (texture == null) { ReleaseAll(); return; }
+                        desired = texture;
+                    }
+                    if (TryBind(id, scroll, renderer, desired, mirror: mirrored)) _seen.Add(id);
                 }
                 _stale.Clear();
                 foreach (var existing in _leases)
@@ -79,6 +92,36 @@ namespace SailwindHeraldChat.Client
                 _nextPollAt = now + 5f;
                 WarnOnce(error);
             }
+            finally { controller.EndMirrorWatchScan(); }
+        }
+
+        internal bool IsVisibleMirrorCandidate(ShipItemScroll scroll, Vector3 observerPos,
+            HeraldChatController controller, HeraldNativePage nativePage)
+        {
+            if (!TryGetEligiblePage(scroll, observerPos, controller, nativePage, out Renderer renderer) || !renderer.isVisible ||
+                !(HeraldScrollCoopProjection.IsRemoteInHand(scroll) || IsAcceptedOpenGround(scroll))) return false;
+            return TryGetBorrowableMaterial(scroll.GetInstanceID(), scroll, renderer, out _);
+        }
+
+        // New authenticated snapshot: paint only this exact already-visible
+        // page, never wait on a global scan or mutate its physical geometry.
+        internal void ApplyMirrorFrame(ShipItemScroll scroll, CoopModBridge bridge,
+            HeraldChatController controller, HeraldNativePage nativePage)
+        {
+            if (scroll == null) return;
+            try
+            {
+                Transform observer = CoopRuntimeInterop.ResolveLocalObserverTransform(bridge);
+                if (observer == null || !IsVisibleMirrorCandidate(scroll, observer.position, controller, nativePage) ||
+                    !controller.TryGetMirrorTexture(scroll, out Texture texture) ||
+                    !TryGetEligiblePage(scroll, observer.position, controller, nativePage, out Renderer renderer) ||
+                    !TryBind(scroll.GetInstanceID(), scroll, renderer, texture, mirror: true))
+                {
+                    controller.RemoveMirrorWatch(scroll);
+                    Release(scroll);
+                }
+            }
+            catch { controller.RemoveMirrorWatch(scroll); Release(scroll); }
         }
 
         private static bool TryGetEligiblePage(ShipItemScroll scroll, Vector3 observerPos,
@@ -154,10 +197,18 @@ namespace SailwindHeraldChat.Client
                 { ReleaseId(id); return; }
                 if (!renderer.isVisible)
                 {
-                    if (!KeepInvisibleLease(id, scroll, renderer)) ReleaseId(id);
+                    if (lease.Mirror) { controller.RemoveMirrorWatch(scroll); ReleaseId(id); }
+                    else if (!KeepInvisibleLease(id, scroll, renderer)) ReleaseId(id);
                     return;
                 }
-                if (!(lease.Texture is RenderTexture texture) || !texture.IsCreated() ||
+                if (lease.Mirror)
+                {
+                    // A native repaint must not resurrect a revoked/private
+                    // frame while a current route or visibility has changed.
+                    if (!controller.TryGetExistingMirrorTexture(scroll, out Texture mirror) ||
+                        !TryBind(id, scroll, renderer, mirror, mirror: true)) ReleaseId(id);
+                }
+                else if (!(lease.Texture is RenderTexture texture) || !texture.IsCreated() ||
                     !TryBind(id, scroll, renderer, texture)) ReleaseId(id);
             }
             catch (Exception error) { ReleaseId(id); WarnOnce(error); }
@@ -200,13 +251,14 @@ namespace SailwindHeraldChat.Client
                HeraldPublicPagePolicy.OwnsObserverTexture(lease.Texture, lease.Material.mainTexture) &&
                TryGetBorrowableMaterial(id, scroll, renderer, out _);
 
-        private bool TryBind(int id, ShipItemScroll scroll, Renderer renderer, Texture texture)
+        private bool TryBind(int id, ShipItemScroll scroll, Renderer renderer, Texture texture, bool mirror = false)
         {
             // Revalidate after the offscreen camera render, which can run callbacks.
             if (!TryGetBorrowableMaterial(id, scroll, renderer, out Material material)) return false;
             if (_leases.TryGetValue(id, out Lease old))
             {
-                if (ReferenceEquals(old.Scroll, scroll) && old.Renderer == renderer && old.Material == material && old.Texture == texture)
+                if (ReferenceEquals(old.Scroll, scroll) && old.Renderer == renderer && old.Material == material &&
+                    old.Texture == texture && old.Mirror == mirror)
                 {
                     if (HeraldPublicPagePolicy.OwnsObserverTexture(texture, material.mainTexture)) return true;
                     // A known native repaint of the exact parchment, not a
@@ -224,9 +276,18 @@ namespace SailwindHeraldChat.Client
             // material may be borrowed. Never call renderer.material here; never
             // allocate a clone, assign a material, modify MPBs, mesh or page visibility.
             _leases[id] = new Lease { Scroll = scroll, Renderer = renderer, Material = material,
-                Texture = texture, OriginalTexture = material.mainTexture };
+                Texture = texture, OriginalTexture = material.mainTexture, Mirror = mirror };
             material.mainTexture = texture;
             return true;
+        }
+
+        // Captured exact item/texture identity is required here, even when
+        // Unity now treats the item component as null but its material lives.
+        internal void ReleaseMirroredLease(int id, ShipItemScroll scroll, Texture texture)
+        {
+            if (_leases.TryGetValue(id, out Lease lease) &&
+                HeraldMirrorSession.MatchesRetiringMaterialLease(id,id,scroll,lease.Scroll,texture,lease.Texture,lease.Mirror))
+                ReleaseId(id);
         }
 
         internal void Release(ShipItemScroll scroll)

@@ -52,7 +52,7 @@ namespace SailwindHeraldChat.Client
     /// Renders the Herald layout into a local texture for the native scroll page.
     /// The canvas is private to the disabled offscreen camera; it is not part of the player HUD.
     /// </summary>
-    internal sealed class HeraldParchmentUi
+    internal sealed partial class HeraldParchmentUi
     {
         private const float ScrollWidth = 860f; // Native page mesh is square with UV0 spanning [0,1].
         private const float ScrollHeight = 860f;
@@ -316,6 +316,7 @@ namespace SailwindHeraldChat.Client
             }
 
             _visible = false;
+            ClearMirrorCapture();
             if (_canvasRoot != null && _canvasRoot.activeSelf)
                 _canvasRoot.SetActive(false);
 
@@ -375,24 +376,33 @@ namespace SailwindHeraldChat.Client
         private void RenderPage()
         {
             if (!_visible) return;
-            if (_pageCamera == null || _pageTexture == null)
-                throw new InvalidOperationException("The Herald page camera or texture is missing.");
-            if (!_pageTexture.IsCreated())
-            {
-                if (!_pageTexture.Create())
-                    throw new InvalidOperationException("Could not allocate the Herald page texture.");
-                _renderDirty = true;
-            }
-            if (!_renderDirty && !IsInputFocused) return;
-            _renderDirty = false;
             try
             {
+                if (_pageCamera == null || _pageTexture == null)
+                    throw new InvalidOperationException("The Herald page camera or texture is missing.");
+                if (!_pageTexture.IsCreated())
+                {
+                    if (!_pageTexture.Create())
+                        throw new InvalidOperationException("Could not allocate the Herald page texture.");
+                    _renderDirty = true;
+                }
+                if (!_renderDirty && !IsInputFocused && !MirrorRetryDue) return;
+                bool layoutDirty = _renderDirty;
+                _renderDirty = false;
                 Canvas.ForceUpdateCanvases();
                 UpdateScrollbarVisual();
+                // Commit current layout/generators, prepare exact visible
+                // source before rendering, publish only if post-render
+                // widgets/source/layout are still the same.
+                if (_mirrorDisclosure && (layoutDirty || MirrorRetryDue))
+                    Canvas.ForceUpdateCanvases();
+                PrepareMirrorRender(layoutDirty || _renderDirty);
                 _pageCamera.Render();
+                CompleteMirrorRender();
             }
             catch
             {
+                InvalidateMirrorRender();
                 _renderDirty = true;
                 throw;
             }
@@ -510,7 +520,7 @@ namespace SailwindHeraldChat.Client
                 : "Enter Write  ·  Wheel Channel  ·  PgUp/PgDn History  ·  RMB Roll";
             if (!string.IsNullOrEmpty(state.PointerHint)) footer += "  ·  " + state.PointerHint;
             footer += modeTag;
-            SetTextIfChanged(_footerHintText, ref _cachedFooter, footer);
+            SetMirrorFooter(footer);
 
             UpdateComposerVisuals(IsInputFocused);
             UpdateCharCountAndHeight();
@@ -760,6 +770,13 @@ namespace SailwindHeraldChat.Client
             // Footer hint strip
             var footerGo = CreateRect("FooterHint", paperGo.transform, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(40f, 22f), new Vector2(-40f, 44f));
             _footerHintText = CreateUiText(footerGo, "", 13, FontStyle.Normal, TextAnchor.MiddleCenter, InkMuted);
+
+            // Separate single-line warning must itself have proved visible
+            // glyphs before any current page (including drafts) can be sent.
+            var disclosureGo = CreateRect("MirrorDisclosure", paperGo.transform, new Vector2(0f, 0f), new Vector2(1f, 0f),
+                new Vector2(40f, 26f), new Vector2(-40f, 44f));
+            _mirrorDisclosureText = CreateUiText(disclosureGo, MirrorDisclosure, 12, FontStyle.Bold, TextAnchor.MiddleCenter, InkNotice);
+            ApplyMirrorFooter();
 
             ApplyComposerHeight(MinComposerHeight);
             _canvasRoot.SetActive(false);

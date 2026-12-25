@@ -52,6 +52,7 @@ namespace SailwindHeraldChat.Client
         private readonly HashSet<int> _heraldScrollIds = new HashSet<int>();
         private readonly HeraldNativePage _nativePage = new HeraldNativePage();
         private readonly HeraldPublicPageProjection _publicPages = new HeraldPublicPageProjection();
+        private readonly HeraldMirrorClient _mirror;
         private readonly Dictionary<int, GameObject> _unreadBadges = new Dictionary<int, GameObject>();
         private readonly List<ShipItem> _itemScratch = new List<ShipItem>(32);
         private readonly List<int> _deadIdsScratch = new List<int>(16);
@@ -120,6 +121,11 @@ namespace SailwindHeraldChat.Client
 
         public Func<bool> EnableSoundAlerts = () => true;
         public Func<bool> AllowSoloScrollNotes = () => true;
+        public Func<bool> EnableNearbyPageMirroring = () => false;
+        public Func<bool> EnableNearbyPageViewing = () => true;
+        internal bool MirrorPublishingEnabled => _sessionActive && EnableNearbyPageMirroring?.Invoke() == true;
+        internal bool MirrorWatchingEnabled => _sessionActive && EnableNearbyPageViewing?.Invoke() == true;
+        internal bool MirrorEnabled => MirrorPublishingEnabled || MirrorWatchingEnabled;
 
 
         public HeraldChatModel Model => _model;
@@ -143,12 +149,13 @@ namespace SailwindHeraldChat.Client
             return TryHandleScrollAltActivate(scroll);
         }
 
-        public HeraldChatController(CoopModBridge bridge, ManualLogSource log)
+        public HeraldChatController(CoopModBridge bridge, ManualLogSource log, CoopModBridge mirrorBridge = null)
         {
             _bridge = bridge;
             _log = log;
             Active = this;
             CoopRuntimeInterop.BindBridge(_bridge);
+            _mirror = new HeraldMirrorClient(mirrorBridge, bridge, _parchmentUi, this, _publicPages, log);
 
             _parchmentUi.ResolveCompositionAnchor = ResolveImeCandidateAnchor;
             _parchmentUi.TabSelected += OnOverlayTabSelected;
@@ -181,6 +188,22 @@ namespace SailwindHeraldChat.Client
             }
         }
 
+        // Only a genuinely visible, active local reader can author a mirror.
+        // Modal/belt suspension preserves physical paper but not sharing.
+        internal ShipItemScroll CurrentMirrorReader()
+        {
+            if (!MirrorPublishingEnabled || !Application.isFocused || !CanUseHeraldInCurrentMode() ||
+                !_overlayOpen || _overlaySuspendedByExternalUi || GameState.sleeping || GameState.inBed != null ||
+                BoatCamera.on || GameState.currentShipyard != null || !CanContinueComposing()) return null;
+            ShipItemScroll active = ResolveActiveHeraldScroll();
+            if (active == null || !_nativePage.HasEffectiveLiveTexture(active, _parchmentUi.PageTexture)) return null;
+            Renderer page = HeraldScrollAssets.CurrentPageRenderer(active);
+            if (page == null || !page.enabled || !page.gameObject.activeInHierarchy || !page.isVisible) return null;
+            if (IsExactLocalHeld(active)) return active;
+            return _deskShared && active == _deskScroll && active.held == null &&
+                HeraldScrollCoopProjection.TryGetSharedGround(active, out bool open) && open ? active : null;
+        }
+
         public bool IsHeraldScroll(ShipItemScroll scroll)
             => HeraldScrollCatalog.IsScroll(scroll) && _heraldScrollIds.Contains(scroll.GetInstanceID());
 
@@ -204,6 +227,7 @@ namespace SailwindHeraldChat.Client
         public void OnScrollPickup(ShipItemScroll scroll)
         {
             if (!HeraldScrollCatalog.IsScroll(scroll) || !scroll.sold || !IsExactLocalHeld(scroll)) return;
+            _mirror.RemoveWatch(scroll);
             try
             {
                 ClearRolledHeld(scroll);
@@ -245,6 +269,7 @@ namespace SailwindHeraldChat.Client
         public void OnScrollDrop(ShipItemScroll scroll)
         {
             if (!HeraldScrollCatalog.IsScroll(scroll)) return;
+            _mirror.RemoveWatch(scroll);
             ClearRolledHeld(scroll);
             if (_pendingSharedDesk == scroll) ClearSharedDeskIntent();
             if (_pendingBeltPickup == scroll) ClearPendingBeltPickup();
@@ -510,6 +535,7 @@ namespace SailwindHeraldChat.Client
 
             if (!CanUseHeraldInCurrentMode())
             {
+                _mirror.Clear();
                 _publicPages.Clear();
                 MaintainRolledHeld();
                 ClearPendingBeltPickup();
@@ -586,6 +612,7 @@ namespace SailwindHeraldChat.Client
             else
                 PublishInput(false);
 
+            _mirror.Tick(now);
             TickPublicPages(now);
 
             if (now >= _nextBadgeAt)
@@ -595,7 +622,20 @@ namespace SailwindHeraldChat.Client
             }
         }
 
-        internal void ReleaseObserverPage(ShipItemScroll scroll) => _publicPages.Release(scroll);
+        internal void ReleaseObserverPage(ShipItemScroll scroll)
+        {
+            _mirror.RemoveWatch(scroll);
+            _publicPages.Release(scroll);
+        }
+
+        internal void BeginMirrorWatchScan() => _mirror.BeginWatchScan();
+        internal void ObserveMirrorWatch(ShipItemScroll scroll) => _mirror.ObserveVisible(scroll);
+        internal void EndMirrorWatchScan() => _mirror.EndWatchScan();
+        internal void RemoveMirrorWatch(ShipItemScroll scroll) => _mirror.RemoveWatch(scroll);
+        internal bool TryGetMirrorTexture(ShipItemScroll scroll, out Texture texture) =>
+            _mirror.TryGetMirrorTexture(scroll, out texture);
+        internal bool TryGetExistingMirrorTexture(ShipItemScroll scroll, out Texture texture) =>
+            _mirror.TryGetMirrorTexture(scroll, out texture, allowBake: false);
 
         internal void ReapplyObserverPage(ShipItemScroll scroll)
         {
@@ -640,6 +680,7 @@ namespace SailwindHeraldChat.Client
 
         public void Clear()
         {
+            _mirror.Clear();
             _publicPages.Clear();
             ClearPendingBeltPickup();
             CloseNativePage(PageCloseReason.Reset, announceHeldRoll: false);
@@ -688,6 +729,7 @@ namespace SailwindHeraldChat.Client
                 _bridge.SessionEnded -= OnSessionEnded;
             }
             Clear();
+            _mirror.Dispose(); // shared painter uses parchment assets, retire before UI disposal
             _parchmentUi.Dispose();
             CoopRuntimeInterop.BindBridge(null);
             HeraldScrollAssets.DisposeStatic();
@@ -1449,6 +1491,8 @@ namespace SailwindHeraldChat.Client
         {
             try
             {
+                _mirror.EndReader();
+                _mirror.RemoveWatch(scroll);
                 _publicPages.Release(scroll); // local interactive reader takes precedence over passive texture
                 RefreshParchmentUi(forceRebuild: true);
                 bool desk = scroll == _deskScroll;
@@ -1519,6 +1563,7 @@ namespace SailwindHeraldChat.Client
         private void CloseNativePage(PageCloseReason reason, bool vanillaTransition = false,
             ShipItemScroll sameHeldRebind = null, bool announceHeldRoll = true)
         {
+            _mirror.EndReader(); // stop private output before releasing physical/UI lease
             bool wasOpen = _overlayOpen;
             ShipItemScroll oldHeld = _heldScroll; // exact old reader, not the incoming pickup/rebind
             bool rollHeld = HeraldScrollContent.ShouldRollTerminalHeldReader(
@@ -1615,6 +1660,7 @@ namespace SailwindHeraldChat.Client
 
         private void SuspendNativePage(ShipItemScroll active, bool belt)
         {
+            _mirror.EndReader(); // a preserved visual is not an active sharing lease
             _overlaySuspendedByExternalUi = true;
             _overlaySuspendedForBelt = belt;
             try
@@ -1910,6 +1956,7 @@ namespace SailwindHeraldChat.Client
 
         public void HandleLostFocus()
         {
+            _mirror.Clear();
             ReleasePointerMode();
             if (IsComposing) _parchmentUi.BlurInput();
             PublishInput(false);
@@ -2090,6 +2137,7 @@ namespace SailwindHeraldChat.Client
         {
 
             if (_activeUiTab == tab || (tab == HeraldUiTab.Letters && !_model.AllowCrewChannel)) return;
+            _mirror.EndReader(); // the previous tab's visible private content is no longer shared
             SaveCurrentTabDraft();
             bool wasFocused = _parchmentUi.IsInputFocused || _lastOverlayInputFocused;
             _activeUiTab = tab;
@@ -2105,11 +2153,14 @@ namespace SailwindHeraldChat.Client
 
         private void OnOverlayDraftChanged(string draft)
         {
+            if (string.IsNullOrEmpty(draft) && _draftsByTab.TryGetValue(_activeUiTab, out string old) && !string.IsNullOrEmpty(old))
+                _mirror.EndReader(); // no stale private draft after clearing the field
             _draftsByTab[_activeUiTab] = draft ?? "";
         }
 
         private void OnOverlayFocusChanged(bool focused)
         {
+            if (!focused) _mirror.EndReader();
             _lastOverlayInputFocused = focused;
             _parchmentUiDirty = true;
             IsComposingFast = focused;
@@ -2118,6 +2169,7 @@ namespace SailwindHeraldChat.Client
 
         private void OnOverlayInputEscapeConsumed()
         {
+            _mirror.EndReader(); // draft remains local; reacquire only the newly visible page
             _escapeConsumedFrame = Time.frameCount;
             SaveCurrentTabDraft();
             _lastOverlayInputFocused = false;
@@ -2182,6 +2234,7 @@ namespace SailwindHeraldChat.Client
                     break;
             }
 
+            _mirror.EndReader();
             _draftsByTab[_activeUiTab] = "";
             _parchmentUi.SetDraftText("");
             _parchmentUi.BlurInput();
