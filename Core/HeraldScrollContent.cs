@@ -2,6 +2,62 @@ using System;
 
 namespace SailwindHeraldChat.Core
 {
+    // Two exact reference pairs, one per local VR hand. No global collection
+    // or Unity object equality: a destroyed item must not clear the other hand.
+    internal sealed class HeraldHeldRollLeases<TItem, THand>
+        where TItem : class where THand : class
+    {
+        internal const int Capacity = 2;
+        private readonly TItem[] _items = new TItem[Capacity];
+        private readonly THand[] _hands = new THand[Capacity];
+
+        internal TItem ItemAt(int index) => _items[index];
+
+        internal bool Contains(TItem item, THand hand)
+        {
+            if (ReferenceEquals(item, null) || ReferenceEquals(hand, null)) return false;
+            for (int i = 0; i < Capacity; i++)
+                if (ReferenceEquals(_items[i], item) && ReferenceEquals(_hands[i], hand)) return true;
+            return false;
+        }
+
+        internal bool TrySet(TItem item, THand hand)
+        {
+            if (ReferenceEquals(item, null) || ReferenceEquals(hand, null)) return false;
+            if (Contains(item, hand)) return true;
+            // A transfer/replacement invalidates just the exact item or hand,
+            // not the unrelated pair. Never evict another actual held pair.
+            for (int i = 0; i < Capacity; i++)
+                if (ReferenceEquals(_items[i], item) || ReferenceEquals(_hands[i], hand)) RemoveAt(i);
+            for (int i = 0; i < Capacity; i++)
+            {
+                if (!ReferenceEquals(_items[i], null)) continue;
+                _items[i] = item;
+                _hands[i] = hand;
+                return true;
+            }
+            return false;
+        }
+
+        internal void Remove(TItem item)
+        {
+            if (ReferenceEquals(item, null)) return;
+            for (int i = 0; i < Capacity; i++)
+                if (ReferenceEquals(_items[i], item)) RemoveAt(i);
+        }
+
+        internal void RemoveAt(int index)
+        {
+            _items[index] = null;
+            _hands[index] = null;
+        }
+
+        internal void Clear()
+        {
+            for (int i = 0; i < Capacity; i++) RemoveAt(i);
+        }
+    }
+
     // Stable saved content identity. The optional chat API and its message schema
     // are intentionally independent of the opt-in world content registration.
     public static class HeraldScrollContent
@@ -30,6 +86,14 @@ namespace SailwindHeraldChat.Core
 
         public static bool HoldsRollLease(bool exactItem, bool exactHand, bool currentlyHeld, bool playing, bool loading) =>
             exactItem && exactHand && currentlyHeld && playing && !loading;
+
+        // A terminal reader release owns the old exact local hand only. Native
+        // custody transitions, remote/free paper and a same-item rebind do not.
+        public static bool ShouldRollTerminalHeldReader(bool ownedReader, bool exactHeld, bool vanillaTransfer, bool sameRebind)
+            => ownedReader && exactHeld && !vanillaTransfer && !sameRebind;
+
+        public static bool CanKeepSuspendedHeldVisual(bool exactHeld, bool validVisualLease)
+            => exactHeld && validVisualLease;
 
         // A placed/dropped Herald has no native readable page. The desk chat is
         // a separate owner-local lease, not an open native page to replicate.

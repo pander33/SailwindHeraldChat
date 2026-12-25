@@ -60,8 +60,8 @@ namespace SailwindHeraldChat.Client
         private readonly HashSet<uint> _mergedMeshHistorySenders = new HashSet<uint>();
 
         private ShipItemScroll _heldScroll;
-        private ShipItemScroll _rolledHeldScroll;
-        private GoPointer _rolledHeldHand;
+        private readonly HeraldHeldRollLeases<ShipItemScroll, GoPointer> _rolledHeld =
+            new HeraldHeldRollLeases<ShipItemScroll, GoPointer>();
         private ShipItemScroll _deskScroll;
         private bool _deskShared;
         private bool _hasInkNearby;
@@ -204,24 +204,41 @@ namespace SailwindHeraldChat.Client
         public void OnScrollPickup(ShipItemScroll scroll)
         {
             if (!HeraldScrollCatalog.IsScroll(scroll) || !scroll.sold || !IsExactLocalHeld(scroll)) return;
-            ClearRolledHeld(scroll);
-            ClearSharedDeskIntent();
-            ClearPendingBeltPickup();
-            if (_overlayOpen) CloseNativePage(PageCloseReason.ScrollPickedUp, vanillaTransition: IsHeraldScroll(scroll));
-            _heldScroll = scroll;
-            _deskScroll = null;
-            if (!CanUseHeraldInCurrentMode() || (!_model.ChatEnabled && _model.EntryCount == 0)) return;
-            if (IsGameplayUiClearForScrollInput()) TryOpenNativePage(scroll, null, focusInput: false);
-            else if (CanPreserveForNativeBelt())
+            try
             {
-                // Native belt pickup does not close inventory. Bind immediately
-                // without focus; retry once at belt close if the renderer was
-                // not ready during the native pickup callback.
-                if (TryOpenNativePage(scroll, null, focusInput: false)) SuspendNativePage(scroll, belt: true);
-                else
+                ClearRolledHeld(scroll);
+                ClearSharedDeskIntent();
+                ClearPendingBeltPickup();
+                if (_overlayOpen) CloseNativePage(PageCloseReason.ScrollPickedUp, vanillaTransition: IsHeraldScroll(scroll));
+                _heldScroll = scroll;
+                _deskScroll = null;
+                if (!CanUseHeraldInCurrentMode() || (!_model.ChatEnabled && _model.EntryCount == 0)) return;
+                if (IsGameplayUiClearForScrollInput())
+                    TryOpenNativePage(scroll, null, focusInput: false, announceHeldFailure: false);
+                else if (CanPreserveForNativeBelt())
                 {
-                    _pendingBeltPickup = scroll;
-                    _pendingBeltHand = scroll.held;
+                    // Native belt pickup does not close inventory. Bind now;
+                    // a failed attempt stays rolled until the belt-close retry.
+                    if (TryOpenNativePage(scroll, null, focusInput: false, announceHeldFailure: false))
+                        SuspendNativePage(scroll, belt: true);
+                    else
+                    {
+                        _pendingBeltPickup = scroll;
+                        _pendingBeltHand = scroll.held;
+                    }
+                }
+            }
+            finally
+            {
+                // Native pickup already opened its page. No reader lease means
+                // the held geometry must be rolled, including disabled chat,
+                // external UI, early load or a pending belt retry. The outer
+                // pickup capture sends that physical bit; no premature State.
+                if (IsExactLocalHeld(scroll) && (!_overlayOpen || !IsHeraldScroll(scroll) || !_nativePage.IsBoundTo(scroll)))
+                {
+                    if (IsHeraldScroll(scroll))
+                        CloseNativePage(PageCloseReason.BindFailed, announceHeldRoll: false);
+                    BeginRolledHeld(scroll, announce: false);
                 }
             }
         }
@@ -274,12 +291,9 @@ namespace SailwindHeraldChat.Client
             {
                 _rmbConsumedFrame = Time.frameCount;
                 _rmbConsumedScrollId = scrollId;
-                // Desk reading is a visual lease: restore its latest accepted
-                // native state, never overwrite a remote owner's projection.
-                // A held local scroll really changes its own physical state.
-                bool rollHeld = _heldScroll == scroll && IsExactLocalHeld(scroll);
-                try { CloseNativePage(PageCloseReason.RightClick); }
-                finally { if (rollHeld) BeginRolledHeld(scroll); }
+                // CloseNativePage owns every terminal reader release,
+                // including the single physical held roll and its publication.
+                CloseNativePage(PageCloseReason.RightClick);
                 PlayParchmentLocalAndRemote();
                 return true;
             }
@@ -366,9 +380,9 @@ namespace SailwindHeraldChat.Client
 
         internal bool OwnsRolledHeld(ShipItemScroll scroll)
         {
-            return HeraldScrollContent.HoldsRollLease(_rolledHeldScroll != null && _rolledHeldScroll == scroll,
-                _rolledHeldHand != null && scroll != null && scroll.held == _rolledHeldHand,
-                IsExactLocalHeld(scroll), GameState.playing, GameState.currentlyLoading) && CanUseHeraldInCurrentMode();
+            bool exactPair = scroll != null && scroll.held != null && _rolledHeld.Contains(scroll, scroll.held);
+            return HeraldScrollContent.HoldsRollLease(exactPair, exactPair,
+                IsExactLocalHeld(scroll), GameState.playing, GameState.currentlyLoading);
         }
 
         private bool RequestSharedDesk(ShipItemScroll scroll, bool open, ShipItemInkSet ink, bool focusInput)
@@ -448,19 +462,19 @@ namespace SailwindHeraldChat.Client
             TryOpenNativePage(scroll, null, focusInput: false);
         }
 
-        private void BeginRolledHeld(ShipItemScroll scroll)
+        private void BeginRolledHeld(ShipItemScroll scroll, bool announce = true)
         {
+            bool alreadyRolled = OwnsRolledHeld(scroll);
             if (!IsExactLocalHeld(scroll) || !HeraldScrollCatalog.RollClosed(scroll)) return;
-            _rolledHeldScroll = scroll;
-            _rolledHeldHand = scroll.held;
-            PublishHeldScrollChange(scroll, "herald-roll");
+            MaintainRolledHeld(); // discard stale pointers before claiming one of two slots
+            if (!_rolledHeld.TrySet(scroll, scroll.held)) return;
+            if (announce && !alreadyRolled) PublishHeldScrollChange(scroll, "herald-roll");
         }
 
         private void ClearRolledHeld(ShipItemScroll scroll = null)
         {
-            if (scroll != null && _rolledHeldScroll != scroll) return;
-            _rolledHeldScroll = null;
-            _rolledHeldHand = null;
+            if (ReferenceEquals(scroll, null)) _rolledHeld.Clear();
+            else _rolledHeld.Remove(scroll);
         }
 
         private void PublishHeldScrollChange(ShipItemScroll scroll, string reason)
@@ -476,8 +490,12 @@ namespace SailwindHeraldChat.Client
 
         private void MaintainRolledHeld()
         {
-            if (!OwnsRolledHeld(_rolledHeldScroll) || !CanUseHeraldInCurrentMode()) ClearRolledHeld();
-            else ReassertRolledHeld(_rolledHeldScroll);
+            for (int i = 0; i < HeraldHeldRollLeases<ShipItemScroll, GoPointer>.Capacity; i++)
+            {
+                ShipItemScroll scroll = _rolledHeld.ItemAt(i);
+                if (!OwnsRolledHeld(scroll)) _rolledHeld.RemoveAt(i);
+                else ReassertRolledHeld(scroll);
+            }
         }
 
         public void Tick()
@@ -493,7 +511,7 @@ namespace SailwindHeraldChat.Client
             if (!CanUseHeraldInCurrentMode())
             {
                 _publicPages.Clear();
-                ClearRolledHeld();
+                MaintainRolledHeld();
                 ClearPendingBeltPickup();
                 CloseNativePage(PageCloseReason.NotPlaying);
                 _heldScroll = null;
@@ -587,6 +605,17 @@ namespace SailwindHeraldChat.Client
         }
 
 
+        internal void RestoreObserverAfterReader(ShipItemScroll scroll)
+        {
+            // Called only after local reader geometry/texture release. A true
+            // shared desk may stay physically open; never retain its private RT.
+            if (_sessionActive && CanUseHeraldInCurrentMode() && scroll != null &&
+                HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool sharedOpen) && sharedOpen)
+                _publicPages.RestoreAfterReader(scroll, _model, _bridge, this, _nativePage);
+            else
+                _publicPages.Release(scroll);
+        }
+
         private void TickPublicPages(float now)
         {
             if (_sessionActive)
@@ -596,20 +625,25 @@ namespace SailwindHeraldChat.Client
         public void LateTick()
         {
             MaintainRolledHeld();
-            if (!_overlayOpen || (_overlaySuspendedByExternalUi && (!_overlaySuspendedForBelt || !CanPreserveForNativeBelt())))
-                return;
+            if (!_overlayOpen) return;
 
             ShipItemScroll active = ResolveActiveHeraldScroll();
-            if (active != null)
-                EnsureNativePageOrClose(active);
+            if (active == null) return;
+            if (_overlaySuspendedByExternalUi)
+            {
+                if ((_overlaySuspendedForBelt && CanPreserveForNativeBelt()) || IsExactLocalHeld(active))
+                    EnsureSuspendedHeldVisual(active);
+                return;
+            }
+            EnsureNativePageOrClose(active);
         }
 
         public void Clear()
         {
             _publicPages.Clear();
-            ClearRolledHeld();
             ClearPendingBeltPickup();
-            CloseNativePage(PageCloseReason.Reset);
+            CloseNativePage(PageCloseReason.Reset, announceHeldRoll: false);
+            ClearRolledHeld();
             _draftsByTab.Clear();
             _activeUiTab = HeraldUiTab.World;
             DestroyAllBadges();
@@ -1364,26 +1398,37 @@ namespace SailwindHeraldChat.Client
                 observer != null && (scroll.transform.position - observer.position).sqrMagnitude <= DeskMaxDistanceSq;
         }
 
-        private bool TryOpenNativePage(ShipItemScroll scroll, ShipItemInkSet ink, bool focusInput)
+        private bool TryOpenNativePage(ShipItemScroll scroll, ShipItemInkSet ink, bool focusInput, bool announceHeldFailure = true)
         {
             if (!HeraldScrollCatalog.IsScroll(scroll) ||
                 (scroll.held != null ? !IsExactLocalHeld(scroll) : !IsDeskScrollInReach(scroll))) return false;
-            CloseNativePage(PageCloseReason.SwitchingScroll);
+            CloseNativePage(PageCloseReason.SwitchingScroll, sameHeldRebind: scroll);
             if (scroll.held == null)
                 _deskScroll = scroll;
             else
                 _heldScroll = scroll;
             _heraldScrollIds.Add(scroll.GetInstanceID());
             _overlayOpen = true;
-            ProbeNearbyItems(preferredInk: ink);
-            if (!TryPresentNativePage(scroll))
+            // Capture intended shared desk before any bind/renderer operation
+            // can fail, so terminal cleanup hands the actual leaf back.
+            _deskShared = scroll.held == null &&
+                HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool sharedOpen) && sharedOpen;
+            try
             {
-                CloseNativePage(PageCloseReason.BindFailed);
+                ProbeNearbyItems(preferredInk: ink);
+                if (!TryPresentNativePage(scroll))
+                {
+                    CloseNativePage(PageCloseReason.BindFailed, announceHeldRoll: announceHeldFailure);
+                    return false;
+                }
+            }
+            catch (Exception e)
+            {
+                _log?.LogWarning("[HeraldChat] Could not acquire the scroll reader: " + e.Message);
+                CloseNativePage(PageCloseReason.BindFailed, announceHeldRoll: announceHeldFailure);
                 return false;
             }
 
-            _deskShared = scroll.held == null &&
-                HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool sharedOpen) && sharedOpen;
             ClearPendingBeltPickup();
             if (OwnsRolledHeld(scroll))
             {
@@ -1406,7 +1451,11 @@ namespace SailwindHeraldChat.Client
             {
                 _publicPages.Release(scroll); // local interactive reader takes precedence over passive texture
                 RefreshParchmentUi(forceRebuild: true);
-                if (!_nativePage.Bind(scroll, desk: scroll == _deskScroll, renderedTexture: _parchmentUi.PageTexture))
+                bool desk = scroll == _deskScroll;
+                bool? sharedOpen = desk && HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool accepted)
+                    ? (bool?)accepted : null;
+                if (!_nativePage.Bind(scroll, desk: desk, renderedTexture: _parchmentUi.PageTexture,
+                    authoritativeSharedOpen: sharedOpen))
                     return false;
                 _nativePage.UpdateArrows(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer);
                 return true;
@@ -1467,12 +1516,18 @@ namespace SailwindHeraldChat.Client
             return true;
         }
 
-        private void CloseNativePage(PageCloseReason reason, bool vanillaTransition = false)
+        private void CloseNativePage(PageCloseReason reason, bool vanillaTransition = false,
+            ShipItemScroll sameHeldRebind = null, bool announceHeldRoll = true)
         {
+            bool wasOpen = _overlayOpen;
+            ShipItemScroll oldHeld = _heldScroll; // exact old reader, not the incoming pickup/rebind
+            bool rollHeld = HeraldScrollContent.ShouldRollTerminalHeldReader(
+                wasOpen && IsHeraldScroll(oldHeld), IsExactLocalHeld(oldHeld), vanillaTransition,
+                oldHeld != null && oldHeld == sameHeldRebind);
+            ShipItemScroll oldSharedDesk = _deskShared ? _deskScroll : null;
             _deskShared = false;
             ClearSharedDeskIntent();
             ClearPendingBeltPickup();
-            bool wasOpen = _overlayOpen;
             _overlayOpen = false;
             try
             {
@@ -1495,7 +1550,22 @@ namespace SailwindHeraldChat.Client
                         _deskScroll = null;
                         _overlaySuspendedByExternalUi = false;
                         _overlaySuspendedForBelt = false;
-                        PublishInput(false);
+                        try
+                        {
+                            if (rollHeld) BeginRolledHeld(oldHeld, announce: announceHeldRoll);
+                        }
+                        finally
+                        {
+                            try { PublishInput(false); }
+                            finally
+                            {
+                                if (reason != PageCloseReason.Reset && reason != PageCloseReason.NotPlaying && !vanillaTransition)
+                                {
+                                    if (oldSharedDesk != null) HeraldScrollCatalog.ProjectAcceptedGroundPresentation(oldSharedDesk);
+                                    RestoreObserverAfterReader(oldSharedDesk);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1552,15 +1622,26 @@ namespace SailwindHeraldChat.Client
                 SaveCurrentTabDraft();
                 TraceScrollPresentation(belt ? "suspended:inventory-belt" : "suspended:external-ui", active);
                 ReleasePointerMode();
-                if (belt)
+                bool held = IsExactLocalHeld(active);
+                if (belt || HeraldScrollContent.CanKeepSuspendedHeldVisual(held, _nativePage.IsBoundTo(active)))
                 {
+                    // Suspend controls, not the valid local physical page.
+                    // Hiding/restoring the latter exposes native fallback art
+                    // and leaves an unwanted open held sheet in front of us.
                     _parchmentUi.BlurInput();
                     _parchmentUi.TickVisuals();
                 }
+                else if (held)
+                    CloseNativePage(PageCloseReason.SuspendFailed);
                 else
                 {
                     _parchmentUi.Hide(preserveDraft: true);
                     _nativePage.Restore();
+                    if (_deskShared)
+                    {
+                        HeraldScrollCatalog.ProjectAcceptedGroundPresentation(active);
+                        RestoreObserverAfterReader(active);
+                    }
                 }
             }
             catch (Exception e)
@@ -1569,6 +1650,31 @@ namespace SailwindHeraldChat.Client
                 CloseNativePage(PageCloseReason.SuspendFailed);
             }
             finally { PublishInput(false); }
+        }
+
+        private void EnsureSuspendedHeldVisual(ShipItemScroll active)
+        {
+            // Do not invoke TryPresentNativePage or re-open controls under a
+            // foreign modal. A still valid existing visual can repair itself;
+            // otherwise end the local reader and roll the exact held scroll.
+            try
+            {
+                if (_nativePage.IsBoundTo(active))
+                {
+                    Texture texture = _parchmentUi.PageTexture;
+                    // A RenderTexture object can survive GPU backing loss.
+                    // TickVisuals recreates/paints it without focusing input.
+                    if (texture == null)
+                    {
+                        _parchmentUi.TickVisuals();
+                        texture = _parchmentUi.PageTexture;
+                    }
+                    if (_nativePage.HasLiveTexture(texture) &&
+                        _nativePage.EnsurePresentation(_parchmentUi.CanScrollOlder, _parchmentUi.CanScrollNewer)) return;
+                }
+            }
+            catch (Exception e) { _log?.LogWarning("[HeraldChat] Suspended held page unavailable: " + e.Message); }
+            CloseNativePage(PageCloseReason.SuspendFailed);
         }
 
         private void TickNativePage(ShipItemScroll active, float now)
@@ -1592,7 +1698,7 @@ namespace SailwindHeraldChat.Client
                 if (nativeBelt && _overlaySuspendedByExternalUi && !_overlaySuspendedForBelt)
                 {
                     _overlaySuspendedByExternalUi = false;
-                    if (!TryPresentNativePage(active))
+                    if (!_nativePage.IsBoundTo(active) && !TryPresentNativePage(active))
                     {
                         CloseNativePage(PageCloseReason.ResumeFailed);
                         return;
@@ -1601,13 +1707,14 @@ namespace SailwindHeraldChat.Client
                 bool belt = nativeBelt && _nativePage.IsBoundTo(active);
                 if (!_overlaySuspendedByExternalUi || (_overlaySuspendedForBelt && !belt))
                     SuspendNativePage(active, belt);
-                if (_overlaySuspendedForBelt) EnsureNativePageOrClose(active);
+                if (_overlaySuspendedForBelt || (_overlayOpen && IsExactLocalHeld(active)))
+                    EnsureSuspendedHeldVisual(active);
                 return;
             }
 
             if (_overlaySuspendedByExternalUi)
             {
-                bool preserved = _overlaySuspendedForBelt && _nativePage.IsBoundTo(active);
+                bool preserved = (_overlaySuspendedForBelt || IsExactLocalHeld(active)) && _nativePage.IsBoundTo(active);
                 _overlaySuspendedByExternalUi = false;
                 _overlaySuspendedForBelt = false;
                 if (!preserved && !TryPresentNativePage(active))

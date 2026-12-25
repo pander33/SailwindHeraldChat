@@ -224,6 +224,10 @@ namespace SailwindHeraldChat.Client
             {
                 if (!HeraldScrollCatalog.IsScroll(__0)) return;
                 var controller = HeraldChatController.Active;
+                // CompleteScrollLoad can bypass AfterApply. Remember the
+                // actual accepted shared bit, not the pre-load visual baseline.
+                if (controller != null && TryGetSharedGround(__0, out bool acceptedOpen))
+                    controller.NativePageForCoopProjection.ObserveSharedDeskOpen(__0, acceptedOpen);
                 if (__2) controller?.ReapplyObserverPage(__0);
                 else controller?.ReleaseObserverPage(__0);
             }
@@ -253,7 +257,10 @@ namespace SailwindHeraldChat.Client
                 else if (!shared && controller.ReleaseRetiredSharedDesk(scroll))
                     HeraldScrollCatalog.RollClosed(scroll);
                 else if (page.OwnsDeskPresentation(scroll))
-                    page.ObserveVanillaDeskOpen(scroll, physicalOpen);
+                {
+                    if (shared) page.ObserveSharedDeskOpen(scroll, acceptedOpen);
+                    else page.ObserveVanillaDeskOpen(scroll, physicalOpen);
+                }
                 else if (freeClosed && !shared)
                     HeraldScrollCatalog.RollClosed(scroll);
                 if (!physicalOpen) controller.ReleaseObserverPage(scroll);

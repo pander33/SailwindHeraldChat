@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.IO;
 using System.Collections.Generic;
 using System.Globalization;
 using HarmonyLib;
@@ -106,11 +107,7 @@ namespace SailwindHeraldChat.Client
                     save.instanceId = 0;
                     _template.AddComponent<HeraldScrollMarker>();
                     _closedMesh = item.GetComponent<MeshFilter>()?.sharedMesh;
-                    _paper = new Texture2D(1, 1, TextureFormat.RGBA32, false);
-                    _paper.name = "Herald Blank Parchment";
-                    _paper.hideFlags = HideFlags.HideAndDontSave;
-                    _paper.SetPixel(0, 0, new Color(.86f, .73f, .52f));
-                    _paper.Apply(false, true);
+                    _paper = CreateFallbackPaper();
                     item.amount = HeraldScrollContent.Capacity;
                     item.health = 1f;
                     item.sold = true;
@@ -130,6 +127,34 @@ namespace SailwindHeraldChat.Client
             }
             if (directory.directory.Length <= id) Array.Resize(ref directory.directory, id + 1);
             directory.directory[id] = _template;
+        }
+
+        // One immutable, branded native leaf. No session/draft text, runtime
+        // font dependency or hidden camera is needed when a page cannot render.
+        // Its object identity is shared by every configured native Herald page,
+        // exactly as before; readers and observers lease only live instances.
+        private static Texture2D CreateFallbackPaper()
+        {
+            using var source = typeof(HeraldScrollCatalog).Assembly.GetManifestResourceStream("SailwindHeraldChat.HeraldFallback.png");
+            if (source == null) throw new InvalidOperationException("Herald fallback page resource is missing.");
+            using var bytes = new MemoryStream();
+            source.CopyTo(bytes);
+            var paper = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            paper.name = "Herald Native Parchment";
+            paper.hideFlags = HideFlags.HideAndDontSave;
+            paper.wrapMode = TextureWrapMode.Clamp;
+            paper.filterMode = FilterMode.Bilinear;
+            try
+            {
+                if (!ImageConversion.LoadImage(paper, bytes.ToArray(), true))
+                    throw new InvalidOperationException("Herald fallback page could not be decoded.");
+                return paper;
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(paper);
+                throw;
+            }
         }
 
         internal void BindDirectory(PrefabsDirectory directory)
@@ -212,6 +237,24 @@ namespace SailwindHeraldChat.Client
                 !page || !filter || !closedMesh || !up || !down) return false;
             if (page.enabled) page.enabled = false;
             if (filter.sharedMesh != closedMesh) filter.sharedMesh = closedMesh;
+            if (up.activeSelf) up.SetActive(false);
+            if (down.activeSelf) down.SetActive(false);
+            return true;
+        }
+
+        // Repair only the native geometry of this exact, currently accepted
+        // free Herald. Never publish an intent or alter custody/pose. The
+        // reader's cached pre-OnLoad baseline is not authority.
+        internal static bool ProjectAcceptedGroundPresentation(ShipItemScroll scroll)
+        {
+            if (!IsScroll(scroll) || scroll.held != null ||
+                !HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool open)) return false;
+            if (!open) return RollClosed(scroll);
+            if (!HeraldScrollAssets.TryGetScrollParts(scroll, out Renderer page, out GameObject up,
+                out GameObject down, out MeshFilter filter, out Mesh openMesh, out _) ||
+                !page || !filter || !openMesh || !up || !down) return false;
+            if (!page.enabled) page.enabled = true;
+            if (filter.sharedMesh != openMesh) filter.sharedMesh = openMesh;
             if (up.activeSelf) up.SetActive(false);
             if (down.activeSelf) down.SetActive(false);
             return true;

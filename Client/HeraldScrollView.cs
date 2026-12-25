@@ -296,10 +296,25 @@ namespace SailwindHeraldChat.Client
             }
         }
 
-        public bool Bind(ShipItemScroll scroll, bool desk, Texture renderedTexture)
+        internal void ObserveSharedDeskOpen(ShipItemScroll scroll, bool open)
+        {
+            if (!OwnsDeskPresentation(scroll)) return;
+            _vanillaEnabled = open;
+            Mesh intended = open ? _openMesh : _closedMesh;
+            if (intended != null) _vanillaMesh = intended;
+            // The one native Herald leaf has no page-navigation arrows.
+            // Private reader history arrows are never an accepted baseline.
+            _vanillaUp = _vanillaDown = false;
+        }
+
+        public bool Bind(ShipItemScroll scroll, bool desk, Texture renderedTexture, bool? authoritativeSharedOpen = null)
         {
             if (IsBoundTo(scroll) && _desk == desk && _renderedTexture == renderedTexture)
-                return EnsureBoundVisuals();
+            {
+                bool stillBound = EnsureBoundVisuals();
+                if (authoritativeSharedOpen.HasValue) ObserveSharedDeskOpen(scroll, authoritativeSharedOpen.Value);
+                return stillBound;
+            }
             Restore();
             if (scroll == null || renderedTexture == null ||
                 !HeraldScrollAssets.TryGetScrollParts(scroll, out Renderer page, out GameObject up,
@@ -323,8 +338,11 @@ namespace SailwindHeraldChat.Client
             _vanillaEnabled = page.enabled;
             _vanillaUp = up != null && up.activeSelf;
             _vanillaDown = down != null && down.activeSelf;
-            if (!EnsureBoundVisuals()) return false;
-            return true;
+            bool bound = EnsureBoundVisuals();
+            // The accepted bit may precede native CompleteScrollLoad. Seed
+            // after our own geometry writes, even if they failed.
+            if (authoritativeSharedOpen.HasValue) ObserveSharedDeskOpen(scroll, authoritativeSharedOpen.Value);
+            return bound;
         }
 
         private bool EnsureIsolatedTexture()
@@ -493,9 +511,14 @@ namespace SailwindHeraldChat.Client
             _hasOrigGlossyReflections = false;
         }
 
+        internal bool HasLiveTexture(Texture texture)
+            => texture != null && ReferenceEquals(texture, _renderedTexture) &&
+               (!(texture is RenderTexture rt) || rt.IsCreated());
+
         private bool EnsureBoundVisuals()
         {
-            if (!IsBoundTo(_scroll) || !_renderer.gameObject.activeInHierarchy || _renderedTexture == null)
+            if (!IsBoundTo(_scroll) || !_renderer.gameObject.activeInHierarchy || _renderedTexture == null ||
+                _renderedTexture is RenderTexture rt && !rt.IsCreated())
                 return false;
 
             Material currentMat = _renderer.sharedMaterial;

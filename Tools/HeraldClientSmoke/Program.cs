@@ -26,6 +26,42 @@ namespace HeraldClientSmoke
                 "local pickup and accepted remote-held open state are not free paper");
             Assert(!Close(true, false, false, false), "unknown/old Co-op placement cannot suppress a possible remote held page");
             Assert(!Close(false, false, true, false), "Guide and ordinary scrolls retain native geometry");
+            var terminal = typeof(HeraldScrollContent).GetMethod("ShouldRollTerminalHeldReader",
+                BindingFlags.Public | BindingFlags.Static);
+            Assert(terminal != null, "Esc and every terminal local reader release must roll the physical held scroll, not reveal blank base texture");
+            bool Roll(bool ownedReader, bool exactHeld, bool vanillaTransfer, bool sameRebind) =>
+                (bool)terminal.Invoke(null, new object[] { ownedReader, exactHeld, vanillaTransfer, sameRebind });
+            Assert(Roll(true, true, false, false) && !Roll(false, true, false, false) &&
+                !Roll(true, false, false, false) && !Roll(true, true, true, false) &&
+                !Roll(true, true, false, true),
+                "only terminal exact old held reader rolls; unrelated/new/remote/desk or same-item rebind untouched");
+            var suspend = typeof(HeraldScrollContent).GetMethod("CanKeepSuspendedHeldVisual", BindingFlags.Public | BindingFlags.Static);
+            Assert(suspend != null, "external modal keeps a valid held visual or terminally rolls");
+            bool Keep(bool exact, bool valid) => (bool)suspend.Invoke(null,new object[]{exact,valid});
+            Assert(Keep(true,true) && !Keep(false,true) && !Keep(true,false),
+                "temporary modal may keep an exact valid visual lease without input, never a lost or remote lease");
+            var leaseType = typeof(HeraldScrollContent).Assembly.GetType("SailwindHeraldChat.Core.HeraldHeldRollLeases`2");
+            Assert(leaseType != null, "two simultaneous VR hand rolls must not overwrite one another");
+            leaseType = leaseType.MakeGenericType(typeof(object), typeof(object));
+            var leases = Activator.CreateInstance(leaseType, nonPublic: true);
+            object a = new object(), b = new object(), c = new object(), left = new object(), right = new object(), other = new object();
+            object Call(string method, params object[] args) =>
+                leaseType.GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(leases, args);
+            bool Set(object item, object hand) => (bool)Call("TrySet", item, hand);
+            bool Own(object item, object hand) => (bool)Call("Contains", item, hand);
+            Assert(Set(a, left) && Set(b, right) && Own(a,left) && Own(b,right) &&
+                !Set(c,other) && Own(a,left) && Own(b,right),
+                "two independently rolled VR hands retain exact item/hand identity, bounded to two");
+            Assert(!HeraldScrollContent.ResolveScrollPresentation(true, Own(a,left),false,false,false),
+                "late accepted open on A is suppressed even after B rolls");
+            Call("Remove", b);
+            Assert(Own(a,left) && !Own(b,right) && Set(b,right), "unroll B does not clear A");
+            Call("Remove", b);
+            Assert(Own(a,left) && !Own(b,right) && Set(c,right), "drop B leaves A rolled and frees only right-hand slot");
+            Assert(Set(b,left) && !Own(a,left) && Own(b,left) && Own(c,right),
+                "a replacement in the same hand supersedes only that hand");
+            Call("Clear");
+            Assert(!Own(b,left) && !Own(c,right), "session reset clears both exact leases");
             Console.WriteLine("  [PASS] Herald release/pickup/belt/desk projection ownership");
         }
 
@@ -786,16 +822,45 @@ namespace HeraldClientSmoke
                         x.OpCode.Code == Mono.Cecil.Cil.Code.Ldfld && x.Operand is FieldReference field &&
                         field.Name == "_rmbConsumedScrollId"),
                         "The native toggle must consume duplicate RMB input in the same frame");
-                    var roll = toggle.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "BeginRolledHeld");
-                    var close = toggle.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "CloseNativePage");
-                    Assert(roll.Offset > close.Offset && toggle.Body.ExceptionHandlers.Any(h =>
+                    var terminalClose = controller.Methods.Single(m => m.Name == "CloseNativePage");
+                    var roll = terminalClose.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "BeginRolledHeld");
+                    var restoreClose = terminalClose.Body.Instructions.Single(i => i.Operand is MethodReference called && called.Name == "Restore");
+                    Assert(roll.Offset > restoreClose.Offset && terminalClose.Body.ExceptionHandlers.Any(h =>
                         h.HandlerType == Mono.Cecil.Cil.ExceptionHandlerType.Finally && h.HandlerStart.Offset <= roll.Offset &&
-                        (h.HandlerEnd == null || roll.Offset < h.HandlerEnd.Offset)),
-                        "explicit RMB rolls physical geometry after the native lease is released even on cleanup failure");
+                        (h.HandlerEnd == null || roll.Offset < h.HandlerEnd.Offset)) &&
+                        CallsHerald(controller, "CloseNativePage", "ShouldRollTerminalHeldReader") &&
+                        CallsHerald(controller, "TryHandleScrollAltActivate", "CloseNativePage") &&
+                        !CallsHerald(controller, "TryHandleScrollAltActivate", "BeginRolledHeld"),
+                        "every terminal release rolls after native restore even on cleanup failure; RMB cannot publish twice");
                     var tickNative = controller.Methods.Single(m => m.Name == "TickNativePage");
                     Assert(tickNative.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "TryHandleScrollAltActivate") &&
                         tickNative.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "GetMouseButtonDown" && i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_1),
                         "desktop RMB reaches the same toggle during compose and cursor input capture");
+                    Assert(CallsHerald(controller, "TickNativePage", "CloseNativePage") &&
+                        CallsHerald(controller, "OnScrollPickup", "BeginRolledHeld") &&
+                        CallsHerald(controller, "SuspendNativePage", "CanKeepSuspendedHeldVisual") &&
+                        CallsHerald(controller, "SuspendNativePage", "CloseNativePage") &&
+                        CallsHerald(controller, "CloseNativePage", "RestoreObserverAfterReader") &&
+                        CallsHerald(controller, "SuspendNativePage", "RestoreObserverAfterReader"),
+                        "Esc, failed pickup, unsafe suspension and shared desk reader handoff enter the same safe lifecycle");
+                    Assert(CallsHerald(nativePage,"Bind","ObserveSharedDeskOpen") &&
+                        CallsHerald(FindTypeBySimpleName(modAsm, "HeraldScrollCoopProjection"),"AfterNativeScroll","ObserveSharedDeskOpen") &&
+                        CallsHerald(controller,"CloseNativePage","ProjectAcceptedGroundPresentation") &&
+                        CallsHerald(controller,"SuspendNativePage","ProjectAcceptedGroundPresentation"),
+                        "failed/late-bound shared desk restores exact accepted physical bit including CompleteScrollLoad");
+                    var open = controller.Methods.Single(m => m.Name == "TryOpenNativePage");
+                    var sharedFlag = open.Body.Instructions.First(i => i.Operand is FieldReference f &&
+                        f.Name == "_deskShared" && i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld);
+                    var present = open.Body.Instructions.First(i => i.Operand is MethodReference c && c.Name == "TryPresentNativePage");
+                    Assert(sharedFlag.Offset < present.Offset, "remember the intended shared desk before a renderer bind can fail");
+                    Assert(CallsHerald(controller,"EnsureSuspendedHeldVisual","TickVisuals") &&
+                        CallsHerald(controller,"EnsureSuspendedHeldVisual","get_PageTexture") &&
+                        CallsHerald(controller,"EnsureSuspendedHeldVisual","HasLiveTexture") &&
+                        CallsHerald(controller,"EnsureSuspendedHeldVisual","CloseNativePage") &&
+                        CallsHerald(controller,"TickNativePage","EnsureSuspendedHeldVisual") &&
+                        CallsHerald(controller,"LateTick","EnsureSuspendedHeldVisual") &&
+                        CallsHerald(nativePage,"EnsureBoundVisuals","IsCreated"),
+                        "lost GPU render backing is recovered without focus on suspended belt/held pages, or closes safely");
                     var tickPointer = controller.Methods.Single(m => m.Name == "TickPointerMode");
                     Assert(tickPointer.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "GetMouseButtonDown" && i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_2) &&
                         tickPointer.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "AcquirePointerMode") &&
@@ -840,7 +905,7 @@ namespace HeraldClientSmoke
                         i.Offset < blur.Offset && i.Operand is Mono.Cecil.Cil.Instruction dest && dest.Offset > blur.Offset && dest.Offset <= restore.Offset) &&
                         beltSuspend.Body.Instructions.Any(i => i.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Branch &&
                         i.Offset > blur.Offset && i.Offset < restore.Offset && i.Operand is Mono.Cecil.Cil.Instruction dest && dest.Offset > restore.Offset),
-                        "belt suspension blurs without restoring the native blank texture; other modal restores normally");
+                        "belt and valid held modal suspension blur without restoring the native base texture; desk modal restores normally");
                     Assert(controller.Methods.Single(m => m.Name == "OnScrollPickup").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "SuspendNativePage") &&
                         controller.Methods.Single(m => m.Name == "ResumePendingBeltPickup").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsExactLocalHeld") &&
                         controller.Methods.Single(m => m.Name == "ResolveActiveHeraldScroll").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "IsExactLocalHeld"),
@@ -912,7 +977,13 @@ namespace HeraldClientSmoke
                         beginRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "PublishHeldScrollChange") &&
                         controller.Methods.Single(m => m.Name == "TryOpenNativePage").Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "PublishHeldScrollChange"),
                         "local roll and successful unroll publish the existing reliable item state only at transition");
-                    foreach (string release in new[] { "OnScrollPickup", "OnScrollDrop", "Clear", "MaintainRolledHeld" })
+                    Assert(CallsHerald(controller, "OwnsRolledHeld", "Contains") &&
+                        CallsHerald(controller, "BeginRolledHeld", "TrySet") &&
+                        CallsHerald(controller, "MaintainRolledHeld", "ItemAt") &&
+                        CallsHerald(controller, "MaintainRolledHeld", "RemoveAt") &&
+                        CallsHerald(controller, "ClearRolledHeld", "Remove"),
+                        "controller tests and retires each exact pointer lease independently");
+                    foreach (string release in new[] { "OnScrollPickup", "OnScrollDrop", "Clear" })
                         Assert(controller.Methods.Single(m => m.Name == release).Body.Instructions.Any(i =>
                             i.Operand is MethodReference called && called.Name == "ClearRolledHeld"), release + " clears obsolete lease");
                     Assert(controller.Methods.Single(m => m.Name == "LateTick").Body.Instructions.Any(i =>

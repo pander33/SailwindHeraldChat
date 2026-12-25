@@ -95,6 +95,52 @@ namespace SailwindHeraldChat.Client
             return renderer != null && renderer.enabled && renderer.gameObject.activeInHierarchy;
         }
 
+        // A shared desk reader releases a private page. Transfer the exact
+        // physical leaf to public observer content immediately, rather than
+        // waiting for the ordinary 250 ms poll. Never open geometry or expose
+        // a private texture; hidden/ineligible pages simply use native fallback.
+        internal void RestoreAfterReader(ShipItemScroll scroll, HeraldChatModel model, CoopModBridge bridge,
+            HeraldChatController controller, HeraldNativePage nativePage)
+        {
+            if (scroll == null) return;
+            try
+            {
+                _observer = CoopRuntimeInterop.ResolveLocalObserverTransform(bridge);
+                int id = scroll.GetInstanceID();
+                if (_observer == null || !IsAcceptedOpenGround(scroll) ||
+                    !TryGetEligiblePage(scroll, _observer.position, controller, nativePage, out Renderer renderer) ||
+                    !HeraldPublicPagePolicy.MayBake(renderer.isVisible) ||
+                    !TryGetBorrowableMaterial(id, scroll, renderer, out _))
+                {
+                    ReleaseId(id);
+                    return;
+                }
+                ulong revision = model.PublicFeedRevision;
+                Texture texture = _baker.EnsureRendered(model);
+                if (texture == null) { Clear(); return; }
+
+                // Rendering can run callbacks. Revalidate custody, local lease,
+                // renderer, visibility, current public history and proximity.
+                if (revision != model.PublicFeedRevision || _observer == null ||
+                    !IsAcceptedOpenGround(scroll) ||
+                    !TryGetEligiblePage(scroll, _observer.position, controller, nativePage, out Renderer current) ||
+                    current != renderer || !HeraldPublicPagePolicy.MayBake(current.isVisible) ||
+                    !TryBind(id, scroll, current, texture))
+                    ReleaseId(id);
+            }
+            catch (Exception error)
+            {
+                // In the event of a failed bake release stale public leases too.
+                // The native texture is static, never a departed reader's view.
+                Clear();
+                WarnOnce(error);
+            }
+        }
+
+        private static bool IsAcceptedOpenGround(ShipItemScroll scroll) =>
+            scroll != null && scroll.held == null && !HeraldScrollCoopProjection.IsRemoteInHand(scroll) &&
+            HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool sharedOpen) && sharedOpen;
+
         // The native scroll method can reset mainTexture to its own page on
         // every accepted state sample. A synchronous postfix may repair only
         // an existing exact observer lease; never bake, create, or scan here.
@@ -256,7 +302,8 @@ namespace SailwindHeraldChat.Client
             bool recreated = !_texture.IsCreated();
             if (recreated && !_texture.Create())
                 throw new InvalidOperationException("Could not allocate public Herald texture.");
-            if (!recreated && _rendered && _revision == model.PublicFeedRevision) return _texture;
+            ulong revision = model.PublicFeedRevision;
+            if (!recreated && _rendered && _revision == revision) return _texture;
             string body = model.BuildPublicFeedText(48, 18);
             if (string.IsNullOrEmpty(body)) body = "No public dispatches yet.";
             if (recreated || !_rendered || !string.Equals(body, _lastBody, StringComparison.Ordinal))
@@ -267,7 +314,9 @@ namespace SailwindHeraldChat.Client
                 _lastBody = body;
                 _rendered = true;
             }
-            _revision = model.PublicFeedRevision;
+            // If rendering itself dispatched callbacks which changed the feed,
+            // keep the rendered generation, not a newer unrendered generation.
+            _revision = revision;
             return _texture;
         }
 

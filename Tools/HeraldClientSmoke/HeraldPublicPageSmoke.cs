@@ -130,6 +130,44 @@ namespace HeraldClientSmoke
                       Calls(Method(projection,"ReapplyExisting"),"TryBind") && !Calls(Method(projection,"ReapplyExisting"),"EnsureRendered") &&
                       !Calls(Method(projection,"ReapplyExisting"),"SnapshotRelevant"),
                     "hidden pages never bake and the accepted native repaint repairs only one cached existing page");
+                var handoff = projection.Methods.SingleOrDefault(m => m.Name == "RestoreAfterReader");
+                var releaseReader = controller.Methods.SingleOrDefault(m => m.Name == "RestoreObserverAfterReader");
+                Check(handoff != null && releaseReader != null, "missing same-frame reader-to-observer handoff");
+                var handoffCalls = handoff.Body.Instructions.ToList();
+                int eligibleBefore = handoffCalls.FindIndex(i => i.Operand is MethodReference c && c.Name == "TryGetEligiblePage");
+                int visibilityBefore = handoffCalls.FindIndex(i => i.Operand is MethodReference c && c.Name == "MayBake");
+                int render = handoffCalls.FindIndex(i => i.Operand is MethodReference c && c.Name == "EnsureRendered");
+                int eligibleAfter = handoffCalls.FindIndex(Math.Max(0, render + 1), i => i.Operand is MethodReference c && c.Name == "TryGetEligiblePage");
+                int bindAfter = handoffCalls.FindIndex(Math.Max(0, render + 1), i => i.Operand is MethodReference c && c.Name == "TryBind");
+                Check(eligibleBefore >= 0 && visibilityBefore > eligibleBefore && render > visibilityBefore &&
+                      eligibleAfter > render && bindAfter > eligibleAfter && Calls(handoff, "TryGetBorrowableMaterial") &&
+                      Calls(handoff, "Clear") && !Calls(handoff, "SnapshotRelevant"),
+                    "same-frame handoff must recheck exact identity, eligibility and visibility around public bake, failing to static fallback without scanning");
+                Check(Calls(releaseReader, "RestoreAfterReader") && Calls(releaseReader, "TryGetSharedGround") &&
+                      !Calls(releaseReader, "Bind") && !Calls(releaseReader, "get_PageTexture"),
+                    "reader release transfers to public observer only for accepted open shared ground");
+                Check(handoffCalls.Count(i => i.Operand is MethodReference c && c.Name == "IsAcceptedOpenGround") == 2 &&
+                      Calls(Method(projection, "IsAcceptedOpenGround"), "TryGetSharedGround") &&
+                      Calls(Method(projection, "IsAcceptedOpenGround"), "IsRemoteInHand") &&
+                      Calls(Method(projection, "TryGetEligiblePage"), "IsBoundTo") &&
+                      Calls(Method(projection, "TryGetEligiblePage"), "IsExactLocalHeld") &&
+                      handoffCalls.Count(i => i.Operand is MethodReference c && c.Name == "MayBake") == 2,
+                    "private reader, held/retired/hidden or closed shared pages cannot borrow a new observer texture");
+                Check(!Calls(handoff, "get_PageTexture") && !Calls(handoff, "SetPropertyBlock") &&
+                      Calls(handoff, "ReleaseId"),
+                    "ineligible or failed handoff never copies or writes any reader texture");
+                var fallback = asm.MainModule.Resources.OfType<EmbeddedResource>().SingleOrDefault(r => r.Name == "SailwindHeraldChat.HeraldFallback.png");
+                Check(fallback != null && fallback.GetResourceData().Length >= 4096,
+                    "fallback must be an embedded designed page rather than a 1x1 blank texture");
+                var fallbackBytes = fallback.GetResourceData();
+                Check(fallbackBytes.Take(8).SequenceEqual(new byte[] { 137,80,78,71,13,10,26,10 }) &&
+                      fallbackBytes[16] == 0 && fallbackBytes[17] == 0 && fallbackBytes[18] == 2 && fallbackBytes[19] == 128 &&
+                      fallbackBytes[20] == 0 && fallbackBytes[21] == 0 && fallbackBytes[22] == 2 && fallbackBytes[23] == 128,
+                    "static parchment has a real 640×640 PNG with typography");
+                Check(Calls(Method(catalog, "PrepareDirectory"), "CreateFallbackPaper") &&
+                      Calls(Method(catalog, "CreateFallbackPaper"), "LoadImage") && !Calls(Method(catalog, "PrepareDirectory"), "SetPixel"),
+                    "the catalog's existing native paper identity must use the static fallback image without creating a blank sheet");
+
                 var coopProjection = asm.MainModule.GetType("SailwindHeraldChat.Client.HeraldScrollCoopProjection");
                 var patch = Method(coopProjection, "TryInstall").Body.Instructions.ToList();
                 int native = patch.FindIndex(i => Equals(i.Operand, "ApplyNativeScroll"));
