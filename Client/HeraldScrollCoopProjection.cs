@@ -18,7 +18,7 @@ namespace SailwindHeraldChat.Client
         private const BindingFlags Methods = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
         private static FieldInfo _hasScroll, _scrollOpen;
         private static PropertyInfo _itemSyncInstance;
-        private static MethodInfo _notifyItemStateChanged, _isRemoteInHand, _tryGetSharedGround, _requestSharedGround, _sharedGroundAvailability, _sharedGroundPending;
+        private static MethodInfo _notifyItemStateChanged, _isRemoteInHand, _tryGetSharedGround, _requestSharedGround, _sharedGroundAvailability, _sharedGroundResult;
         private static FieldInfo _byItem;
         private static bool _warned;
 
@@ -54,21 +54,25 @@ namespace SailwindHeraldChat.Client
                 }
                 var getGround = itemSync?.GetMethod("TryGetWorldContentScrollPresentation", BindingFlags.Public | BindingFlags.Instance,
                     null, new[] { typeof(ShipItem), typeof(bool).MakeByRefType() }, null);
-                var requestGround = itemSync?.GetMethod("RequestWorldContentScrollPresentation", BindingFlags.Public | BindingFlags.Instance,
+                var requestGround = itemSync?.GetMethod("RequestWorldContentScrollPresentationWithToken", BindingFlags.Public | BindingFlags.Instance,
                     null, new[] { typeof(ShipItem), typeof(bool) }, null);
                 var availability = itemSync?.GetMethod("GetWorldContentScrollPresentationAvailability", BindingFlags.Public | BindingFlags.Instance,
                     null, new[] { typeof(ShipItem) }, null);
-                var pending = itemSync?.GetMethod("HasPendingWorldContentScrollPresentationRequest", BindingFlags.Public | BindingFlags.Instance,
-                    null, new[] { typeof(ShipItem) }, null);
+                var result = itemSync?.GetMethod("GetWorldContentScrollPresentationRequestResult", BindingFlags.Public | BindingFlags.Instance,
+                    null, new[] { typeof(ShipItem), typeof(ulong) }, null);
                 if (instance?.PropertyType == itemSync && getGround?.ReturnType == typeof(bool) &&
-                    requestGround?.ReturnType == typeof(bool) && availability?.ReturnType == typeof(int) &&
-                    pending?.ReturnType == typeof(bool))
+                    availability?.ReturnType == typeof(int))
                 {
                     _itemSyncInstance = instance;
                     _tryGetSharedGround = getGround;
-                    _requestSharedGround = requestGround;
                     _sharedGroundAvailability = availability;
-                    _sharedGroundPending = pending;
+                    // Intermediate builds can still project accepted passive
+                    // art, but never speculate a local interactive lease.
+                    if (requestGround?.ReturnType == typeof(ulong) && result?.ReturnType == typeof(int))
+                    {
+                        _requestSharedGround = requestGround;
+                        _sharedGroundResult = result;
+                    }
                 }
                 Type components = assembly.GetType("SailwindCoop.Sync.ItemComponents", throwOnError: false);
                 Type details = assembly.GetType("SailwindCoop.Net.ItemDetails", throwOnError: false);
@@ -140,7 +144,8 @@ namespace SailwindHeraldChat.Client
             {
                 var sync = _itemSyncInstance.GetValue(null, null);
                 if (sync != null && _sharedGroundAvailability.Invoke(sync, new object[] { scroll }) is int state &&
-                    state >= 0 && state <= 2) return state;
+                    state >= 0 && state <= 2)
+                    return state == 2 && (_requestSharedGround == null || _sharedGroundResult == null) ? 1 : state;
             }
             catch (Exception ex) { WarnOnce(ex); }
             return 1;
@@ -150,7 +155,7 @@ namespace SailwindHeraldChat.Client
         {
             open = false;
             if (!CoopModBridge.IsInSession || !HeraldScrollCatalog.IsScroll(scroll) ||
-                _tryGetSharedGround == null || _requestSharedGround == null || _itemSyncInstance == null) return false;
+                _tryGetSharedGround == null || _itemSyncInstance == null) return false;
             try
             {
                 var sync = _itemSyncInstance.GetValue(null, null);
@@ -162,26 +167,27 @@ namespace SailwindHeraldChat.Client
             catch (Exception ex) { WarnOnce(ex); return false; }
         }
 
-        internal static bool IsSharedGroundRequestPending(ShipItemScroll scroll)
+        internal static int SharedGroundRequestResult(ShipItemScroll scroll, ulong token)
         {
-            if (_sharedGroundPending == null || _itemSyncInstance == null) return false;
+            if (token == 0 || _sharedGroundResult == null || _itemSyncInstance == null) return 0;
             try
             {
                 var sync = _itemSyncInstance.GetValue(null, null);
-                return sync != null && _sharedGroundPending.Invoke(sync, new object[] { scroll }) is bool pending && pending;
+                return sync != null && _sharedGroundResult.Invoke(sync, new object[] { scroll, token }) is int result &&
+                    result >= 0 && result <= 3 ? result : 0;
             }
-            catch (Exception ex) { WarnOnce(ex); return false; }
+            catch (Exception ex) { WarnOnce(ex); return 0; }
         }
 
-        internal static bool RequestSharedGround(ShipItemScroll scroll, bool open)
+        internal static ulong RequestSharedGround(ShipItemScroll scroll, bool open)
         {
-            if (SharedGroundAvailability(scroll) != 2 || !TryGetSharedGround(scroll, out _)) return false;
+            if (SharedGroundAvailability(scroll) != 2 || !TryGetSharedGround(scroll, out _)) return 0;
             try
             {
                 var sync = _itemSyncInstance.GetValue(null, null);
-                return sync != null && _requestSharedGround.Invoke(sync, new object[] { scroll, open }) is bool sent && sent;
+                return sync != null && _requestSharedGround.Invoke(sync, new object[] { scroll, open }) is ulong token ? token : 0;
             }
-            catch (Exception ex) { WarnOnce(ex); return false; }
+            catch (Exception ex) { WarnOnce(ex); return 0; }
         }
 
         private static bool ShouldKeepFreeNativeClosed(ShipItemScroll scroll, HeraldChatController controller)

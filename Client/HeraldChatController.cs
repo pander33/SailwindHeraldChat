@@ -101,6 +101,7 @@ namespace SailwindHeraldChat.Client
         private ShipItemInkSet _pendingSharedInk;
         private bool _pendingSharedOpen, _pendingSharedFocus;
         private float _pendingSharedDeadline;
+        private ulong _pendingSharedToken;
         private bool _parchmentUiDirty;
         private bool _lastOverlayNoticeVisible;
         private bool _lastOverlayInputFocused;
@@ -373,9 +374,11 @@ namespace SailwindHeraldChat.Client
         private bool RequestSharedDesk(ShipItemScroll scroll, bool open, ShipItemInkSet ink, bool focusInput)
         {
             if (_pendingSharedDesk == scroll && Time.unscaledTime < _pendingSharedDeadline &&
-                HeraldScrollCoopProjection.IsSharedGroundRequestPending(scroll)) return true;
+                HeraldScrollCoopProjection.SharedGroundRequestResult(scroll, _pendingSharedToken) == 1) return true;
             ClearSharedDeskIntent();
-            if (!HeraldScrollCoopProjection.RequestSharedGround(scroll, open)) return false;
+            ulong token = HeraldScrollCoopProjection.RequestSharedGround(scroll, open);
+            if (token == 0) return false;
+            _pendingSharedToken = token;
             _pendingSharedDesk = scroll;
             _pendingSharedOpen = open;
             _pendingSharedInk = ink;
@@ -390,6 +393,7 @@ namespace SailwindHeraldChat.Client
             _pendingSharedInk = null;
             _pendingSharedFocus = false;
             _pendingSharedDeadline = 0f;
+            _pendingSharedToken = 0;
         }
 
         private void MaintainSharedDeskIntent()
@@ -402,10 +406,13 @@ namespace SailwindHeraldChat.Client
             bool known = HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool accepted);
             if (!reached || !current || !ready || !known) { ClearSharedDeskIntent(); return; }
             bool desired = _pendingSharedOpen;
+            int receipt = HeraldScrollCoopProjection.SharedGroundRequestResult(scroll, _pendingSharedToken);
             if (!HeraldScrollContent.CanCompleteSharedDeskIntent(scroll == _pendingSharedDesk,
-                reached, desired, accepted, known, current))
+                reached, desired, accepted, known, current, receipt))
             {
-                if (!HeraldScrollCoopProjection.IsSharedGroundRequestPending(scroll)) ClearSharedDeskIntent();
+                // A public open received from another sailor cannot activate
+                // our editor. Only wait while this exact local token is pending.
+                if (receipt != 1) ClearSharedDeskIntent();
                 return;
             }
             var ink = _pendingSharedInk;

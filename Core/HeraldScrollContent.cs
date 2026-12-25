@@ -43,9 +43,11 @@ namespace SailwindHeraldChat.Core
             bool sharedOpen, bool legacyFreeClosed)
             => !localRoll && (sharedKnown ? sharedOpen : !legacyFreeClosed && incomingOpen);
 
+        // Only a matching receipt of this local intent allows an interactive
+        // reader to take input. Another sailor's open bit is just public art.
         public static bool CanCompleteSharedDeskIntent(bool exactItem, bool inReach, bool desiredOpen,
-            bool acceptedOpen, bool sharedKnown, bool current)
-            => exactItem && inReach && sharedKnown && current && desiredOpen == acceptedOpen;
+            bool acceptedOpen, bool sharedKnown, bool current, int receiptResult)
+            => receiptResult == 2 && exactItem && inReach && sharedKnown && current && desiredOpen == acceptedOpen;
 
         public static int NextChannelTab(int current, bool allowCrew, bool reverse)
         {

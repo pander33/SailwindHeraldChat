@@ -41,14 +41,20 @@ namespace HeraldClientSmoke
             Assert(!Open(true, true, false, false, false) && !Open(true, false, false, false, true) &&
                 Open(true, false, false, false, false), "held roll, old Co-op free desk and remote held conventions preserved");
             var ready = typeof(HeraldScrollContent).GetMethod("CanCompleteSharedDeskIntent",
-                BindingFlags.Public | BindingFlags.Static);
-            Assert(ready != null, "local reader must wait for actual server shared state");
-            bool Ready(bool exact, bool reachable, bool desired, bool actual, bool known, bool current) =>
-                (bool)ready.Invoke(null, new object[] { exact, reachable, desired, actual, known, current });
+                BindingFlags.Public | BindingFlags.Static, null,
+                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(int) }, null);
+            Assert(ready != null, "local reader must wait for its own exact server acknowledgement, not another player's open");
+            bool Ready(bool exact, bool reachable, bool desired, bool actual, bool known, bool current, int receipt = 2) =>
+                (bool)ready.Invoke(null, new object[] { exact, reachable, desired, actual, known, current, receipt });
             Assert(Ready(true, true, true, true, true, true) && Ready(true, true, false, false, true, true) &&
                 !Ready(true, true, true, false, true, true) && !Ready(false, true, true, true, true, true) &&
                 !Ready(true, false, true, true, true, true) && !Ready(true, true, true, true, false, true) &&
                 !Ready(true, true, true, true, true, false), "stale/denied/expired or lost desk intent never creates a local reader");
+            Assert(!Ready(true, true, true, true, true, true, 0) &&
+                !Ready(true, true, true, true, true, true, 1) &&
+                !Ready(true, true, true, true, true, true, 3) &&
+                Ready(true, true, true, true, true, true, 2),
+                "remote open while own ack pending, cancellation on epoch/custody and opposite rejection cannot capture local input");
             Console.WriteLine("  [PASS] Shared ground page accepted state, remote reader and lifetime");
         }
 
@@ -884,8 +890,9 @@ namespace HeraldClientSmoke
                     Assert(CallsHerald(controller, "TryHandleScrollAltActivate", "SharedGroundAvailability") &&
                         CallsHerald(controller, "TryHandleInkClickOnScroll", "SharedGroundAvailability") &&
                         CallsHerald(controller, "MaintainSharedDeskIntent", "SharedGroundAvailability") &&
-                        CallsHerald(controller, "MaintainSharedDeskIntent", "IsSharedGroundRequestPending") &&
-                        CallsHerald(controller, "RequestSharedDesk", "IsSharedGroundRequestPending") &&
+                        CallsHerald(controller, "MaintainSharedDeskIntent", "SharedGroundRequestResult") &&
+                        CallsHerald(controller, "RequestSharedDesk", "SharedGroundRequestResult") &&
+                        CallsHerald(controller, "RequestSharedDesk", "RequestSharedGround") &&
                         CallsHerald(controller, "ReleaseRetiredSharedDesk", "ReleaseSharedDesk") &&
                         CallsHerald(projection, "BeforeNativeScroll", "ReleaseRetiredSharedDesk") &&
                         CallsHerald(projection, "AfterApply", "ReleaseRetiredSharedDesk"),
