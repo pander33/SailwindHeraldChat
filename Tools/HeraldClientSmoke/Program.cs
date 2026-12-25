@@ -14,6 +14,21 @@ namespace HeraldClientSmoke
 {
     internal static class Program
     {
+        private static void TestReleasedHeraldProjection()
+        {
+            var policy = typeof(HeraldScrollContent).GetMethod("KeepFreeNativePageClosed",
+                BindingFlags.Public | BindingFlags.Static);
+            Assert(policy != null, "rolled Herald release lost its hand-only protection against an accepted open snapshot");
+            bool Close(bool standalone, bool localHand, bool knownPlacement, bool remoteHand) =>
+                (bool)policy.Invoke(null, new object[] { standalone, localHand, knownPlacement, remoteHand });
+            Assert(Close(true, false, true, false), "a released Herald must not project blank native paper after its hand goes away");
+            Assert(!Close(true, true, true, false) && !Close(true, false, true, true),
+                "local pickup and accepted remote-held open state are not free paper");
+            Assert(!Close(true, false, false, false), "unknown/old Co-op placement cannot suppress a possible remote held page");
+            Assert(!Close(false, false, true, false), "Guide and ordinary scrolls retain native geometry");
+            Console.WriteLine("  [PASS] Herald release/pickup/belt/desk projection ownership");
+        }
+
         private static int Main(string[] args)
         {
             try
@@ -24,6 +39,7 @@ namespace HeraldClientSmoke
                 Console.WriteLine("[HeraldClientSmoke] sailwind=" + sailwindDir);
 
                 RunStandaloneScrollTests(repoRoot);
+                TestReleasedHeraldProjection();
                 RunMiniJsonAndConfigTests();
                 RunProtocolTests();
                 RunEngineTests();
@@ -804,6 +820,30 @@ namespace HeraldClientSmoke
                         "late accepted open state reasserts the local rolled geometry without a network feedback loop");
                     Assert(projection.Methods.Single(m => m.Name == "AfterCapture").Body.Instructions.Any(i =>
                         i.Operand is MethodReference called && called.Name == "OwnsRolledHeld"), "rolled capture uses the exact local lease");
+                    bool CallsHerald(TypeDefinition type, string method, string call) =>
+                        type.Methods.Single(m => m.Name == method).Body.Instructions.Any(i => i.Operand is MethodReference c && c.Name == call);
+                    Assert(CallsHerald(projection, "TryInstall", "GetField") &&
+                        CallsHerald(projection, "TryRemoteInHand", "Contains") &&
+                        CallsHerald(projection, "ShouldKeepFreeNativeClosed", "KeepFreeNativePageClosed"),
+                        "the placement guard must distinguish a not-yet-indexed native replica and actual remote hand");
+                    Assert(CallsHerald(projection, "BeforeNativeScroll", "ShouldKeepFreeNativeClosed") &&
+                        CallsHerald(projection, "BeforeNativeScroll", "OwnsRolledHeld") &&
+                        CallsHerald(projection, "TryRemoteInHand", "get_IsInSession") &&
+                        CallsHerald(projection, "AfterApply", "ShouldKeepFreeNativeClosed") &&
+                        CallsHerald(projection, "AfterCapture", "ShouldKeepFreeNativeClosed"),
+                        "live and deferred native application plus outgoing capture both retain closed geometry");
+                    Assert(CallsHerald(controller, "OnScrollDrop", "RollClosed") &&
+                        CallsHerald(controller, "IsDeskScrollInReach", "IsRemoteInHand") &&
+                        CallsHerald(controller, "TryOpenNativePage", "IsDeskScrollInReach"),
+                        "native drop rolls immediately; only deliberately opened local desk items lease the page");
+                    Assert(CallsHerald(projection, "BeforeNativeScroll", "ReleaseRemoteDesk") &&
+                        CallsHerald(projection, "AfterApply", "ReleaseRemoteDesk") &&
+                        CallsHerald(projection, "AfterCapture", "IsRemoteInHand") &&
+                        CallsHerald(controller, "ReleaseRemoteDesk", "CloseNativePage"),
+                        "remote pickup retires our local desk lease before we can overwrite its native page");
+                    var altHook = FindTypeBySimpleName(modAsm, "HeraldHarmonyPatches").Methods.Single(m => m.Name == "PreShipItemAltActivate");
+                    Assert(altHook.Body.Instructions.Any(i => i.Operand is MethodReference c && c.Name == "IsScroll"),
+                        "recognized sold Herald is consumed by its own RMB handler; vanilla manuals use original");
                     var beginRoll = controller.Methods.Single(m => m.Name == "BeginRolledHeld");
                     Assert(beginRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "RollClosed") &&
                         beginRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "PublishHeldScrollChange") &&

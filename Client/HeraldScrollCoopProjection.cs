@@ -1,5 +1,8 @@
 using System;
 using System.Reflection;
+using System.Collections;
+using SailwindHeraldChat.Core;
+using SailwindCoop.ModBridge;
 using BepInEx.Bootstrap;
 using BepInEx.Logging;
 using HarmonyLib;
@@ -15,7 +18,8 @@ namespace SailwindHeraldChat.Client
         private const BindingFlags Methods = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
         private static FieldInfo _hasScroll, _scrollOpen;
         private static PropertyInfo _itemSyncInstance;
-        private static MethodInfo _notifyItemStateChanged;
+        private static MethodInfo _notifyItemStateChanged, _isRemoteInHand;
+        private static FieldInfo _byItem;
         private static bool _warned;
 
         internal static void TryInstall(Harmony harmony, ManualLogSource log)
@@ -34,6 +38,19 @@ namespace SailwindHeraldChat.Client
                 {
                     _itemSyncInstance = instance;
                     _notifyItemStateChanged = notify;
+                }
+                // The native held field is null on other players' visual
+                // replicas. Only the exact indexed ItemSync entry can answer
+                // whether this is truly free paper or an accepted remote hand.
+                var remote = itemSync?.GetMethod("IsRemoteInHand", BindingFlags.NonPublic | BindingFlags.Instance,
+                    null, new[] { typeof(ShipItem) }, null);
+                var byItem = itemSync?.GetField("_byItem", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (instance?.PropertyType == itemSync && remote?.ReturnType == typeof(bool) &&
+                    byItem != null && typeof(IDictionary).IsAssignableFrom(byItem.FieldType))
+                {
+                    _itemSyncInstance = instance;
+                    _isRemoteInHand = remote;
+                    _byItem = byItem;
                 }
                 Type components = assembly.GetType("SailwindCoop.Sync.ItemComponents", throwOnError: false);
                 Type details = assembly.GetType("SailwindCoop.Net.ItemDetails", throwOnError: false);
@@ -55,6 +72,12 @@ namespace SailwindHeraldChat.Client
                 }
                 // Do not supply a capture override unless we can also observe
                 // new base state for that same scroll as it is accepted.
+                // CompleteScrollLoad also calls this exact method directly;
+                // an ApplyInstruments postfix alone misses the delayed open.
+                MethodInfo nativeScroll = components.GetMethod("ApplyNativeScroll", Methods, null,
+                    new[] { typeof(ShipItemScroll), typeof(int), typeof(bool) }, null);
+                if (nativeScroll?.ReturnType == typeof(void) && _isRemoteInHand != null)
+                    harmony.Patch(nativeScroll, prefix: Callback(nameof(BeforeNativeScroll)));
                 harmony.Patch(apply, postfix: Callback(nameof(AfterApply)));
                 harmony.Patch(capture, postfix: Callback(nameof(AfterCapture)));
                 log?.LogDebug("[HeraldChat] Co-op Herald scroll projection seam installed.");
@@ -68,17 +91,69 @@ namespace SailwindHeraldChat.Client
         private static HarmonyMethod Callback(string name) =>
             new HarmonyMethod(typeof(HeraldScrollCoopProjection).GetMethod(name, Methods)) { priority = Priority.Last };
 
+        private static bool TryRemoteInHand(ShipItemScroll scroll, out bool remote)
+        {
+            remote = false;
+            if (!CoopModBridge.IsInSession || !HeraldScrollCatalog.IsScroll(scroll) ||
+                _isRemoteInHand == null || _byItem == null || _itemSyncInstance == null) return false;
+            try
+            {
+                var sync = _itemSyncInstance.GetValue(null, null);
+                if (sync == null || !(_byItem.GetValue(sync) is IDictionary items) || !items.Contains(scroll))
+                    return false;
+                if (!(_isRemoteInHand.Invoke(sync, new object[] { scroll }) is bool held)) return false;
+                remote = held;
+                return true;
+            }
+            catch (Exception e) { WarnOnce(e); return false; }
+        }
+
+        internal static bool IsRemoteInHand(ShipItemScroll scroll) => TryRemoteInHand(scroll, out bool remote) && remote;
+
+        private static bool ShouldKeepFreeNativeClosed(ShipItemScroll scroll, HeraldChatController controller)
+        {
+            bool standalone = HeraldScrollCatalog.IsScroll(scroll);
+            if (!standalone || controller == null) return false;
+            bool known = TryRemoteInHand(scroll, out bool remote);
+            return HeraldScrollContent.KeepFreeNativePageClosed(standalone, controller.IsExactLocalHeld(scroll), known, remote);
+        }
+
+        private static void BeforeNativeScroll(ShipItemScroll __0, ref bool __2)
+        {
+            try
+            {
+                // Filter only the bool argument of this native rendering call.
+                // Never rewrite the ItemDetails or authority's accepted state.
+                var controller = HeraldChatController.Active;
+                // The deferred native callback never invokes AfterApply. Hand
+                // takeover must retire the desk lease before writing this pose.
+                if (controller != null && IsRemoteInHand(__0))
+                    controller.ReleaseRemoteDesk(__0);
+                if (__2 && (controller?.OwnsRolledHeld(__0) == true ||
+                    ShouldKeepFreeNativeClosed(__0, controller)))
+                    __2 = false;
+            }
+            catch (Exception e) { WarnOnce(e); }
+        }
+
         private static void AfterApply(ShipItem __0, object __1)
         {
             try
             {
                 var controller = HeraldChatController.Active;
-                if (!(__0 is ShipItemScroll scroll) || controller == null || __1 == null ||
-                    !(_hasScroll.GetValue(__1) is bool has) || !has || !(_scrollOpen.GetValue(__1) is bool open)) return;
+                if (!(__0 is ShipItemScroll scroll) || !HeraldScrollCatalog.IsScroll(scroll) ||
+                    controller == null || __1 == null || !(_hasScroll.GetValue(__1) is bool has) ||
+                    !has || !(_scrollOpen.GetValue(__1) is bool open)) return;
                 var page = controller.NativePageForCoopProjection;
-                if (page.OwnsDeskPresentation(scroll)) page.ObserveVanillaDeskOpen(scroll, open);
-                // Accepted state may still be from before the local held RMB.
-                // Repair geometry only, never transmit in response to an apply.
+                bool freeClosed = ShouldKeepFreeNativeClosed(scroll, controller);
+                if (IsRemoteInHand(scroll))
+                    controller.ReleaseRemoteDesk(scroll);
+                else if (page.OwnsDeskPresentation(scroll))
+                    page.ObserveVanillaDeskOpen(scroll, open && !freeClosed);
+                else if (freeClosed)
+                    HeraldScrollCatalog.RollClosed(scroll);
+                // Accepted state may be from before the local held RMB or
+                // native drop. Repair geometry without transmitting any state.
                 if (open) controller.ReassertRolledHeld(scroll);
             }
             catch (Exception e) { WarnOnce(e); }
@@ -89,11 +164,13 @@ namespace SailwindHeraldChat.Client
             try
             {
                 var controller = HeraldChatController.Active;
-                if (!(__0 is ShipItemScroll scroll) || controller == null || __1 == null ||
-                    !(_hasScroll.GetValue(__1) is bool has) || !has) return;
+                if (!(__0 is ShipItemScroll scroll) || !HeraldScrollCatalog.IsScroll(scroll) ||
+                    controller == null || __1 == null || !(_hasScroll.GetValue(__1) is bool has) || !has) return;
                 var page = controller.NativePageForCoopProjection;
-                if (page.OwnsDeskPresentation(scroll)) _scrollOpen.SetValue(__1, page.VanillaDeskOpen);
-                else if (controller.OwnsRolledHeld(scroll)) _scrollOpen.SetValue(__1, false);
+                if (controller.OwnsRolledHeld(scroll) || ShouldKeepFreeNativeClosed(scroll, controller))
+                    _scrollOpen.SetValue(__1, false);
+                else if (page.OwnsDeskPresentation(scroll) && !IsRemoteInHand(scroll))
+                    _scrollOpen.SetValue(__1, page.VanillaDeskOpen);
             }
             catch (Exception e) { WarnOnce(e); }
         }

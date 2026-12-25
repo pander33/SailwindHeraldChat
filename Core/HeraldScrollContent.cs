@@ -31,6 +31,12 @@ namespace SailwindHeraldChat.Core
         public static bool HoldsRollLease(bool exactItem, bool exactHand, bool currentlyHeld, bool playing, bool loading) =>
             exactItem && exactHand && currentlyHeld && playing && !loading;
 
+        // A placed/dropped Herald has no native readable page. The desk chat is
+        // a separate owner-local lease, not an open native page to replicate.
+        // An unknown placement may be a not-yet-indexed remote hand: do not guess.
+        public static bool KeepFreeNativePageClosed(bool standalone, bool localHand, bool knownPlacement, bool remoteHand) =>
+            standalone && !localHand && knownPlacement && !remoteHand;
+
         public static int NextChannelTab(int current, bool allowCrew, bool reverse)
         {
             int count = allowCrew ? 3 : 2;

@@ -222,10 +222,20 @@ namespace SailwindHeraldChat.Client
             if (!HeraldScrollCatalog.IsScroll(scroll)) return;
             ClearRolledHeld(scroll);
             if (_pendingBeltPickup == scroll) ClearPendingBeltPickup();
-            if (_heraldScrollIds.Contains(scroll.GetInstanceID()))
-                CloseNativePage(PageCloseReason.ScrollDropped, vanillaTransition: true);
-            if (_heldScroll == scroll) _heldScroll = null;
-            if (_deskScroll == scroll) _deskScroll = null;
+            try
+            {
+                if (_heraldScrollIds.Contains(scroll.GetInstanceID()))
+                    CloseNativePage(PageCloseReason.ScrollDropped, vanillaTransition: true);
+            }
+            finally
+            {
+                // Release the local texture lease first. Neither its restored
+                // base material nor a previously held roll state is the free pose.
+                if (_heldScroll == scroll) _heldScroll = null;
+                if (_deskScroll == scroll) _deskScroll = null;
+                if (!HeraldScrollCoopProjection.IsRemoteInHand(scroll))
+                    HeraldScrollCatalog.RollClosed(scroll);
+            }
             RefreshBadges(Time.unscaledTime);
         }
 
@@ -312,7 +322,7 @@ namespace SailwindHeraldChat.Client
             }
         }
 
-        private bool IsExactLocalHeld(ShipItemScroll scroll)
+        internal bool IsExactLocalHeld(ShipItemScroll scroll)
         {
             if (!HeraldScrollCatalog.IsScroll(scroll) || scroll.held == null || !scroll.held.gameObject.activeInHierarchy ||
                 scroll.held.GetHeldItem() != scroll) return false;
@@ -1231,12 +1241,14 @@ namespace SailwindHeraldChat.Client
         {
             Transform observer = CoopRuntimeInterop.ResolveLocalObserverTransform(_bridge);
             return scroll != null && scroll.sold && scroll.held == null &&
+                !HeraldScrollCoopProjection.IsRemoteInHand(scroll) &&
                 observer != null && (scroll.transform.position - observer.position).sqrMagnitude <= DeskMaxDistanceSq;
         }
 
         private bool TryOpenNativePage(ShipItemScroll scroll, ShipItemInkSet ink, bool focusInput)
         {
-            if (!HeraldScrollCatalog.IsScroll(scroll) || (scroll.held != null && !IsExactLocalHeld(scroll))) return false;
+            if (!HeraldScrollCatalog.IsScroll(scroll) ||
+                (scroll.held != null ? !IsExactLocalHeld(scroll) : !IsDeskScrollInReach(scroll))) return false;
             CloseNativePage(PageCloseReason.SwitchingScroll);
             if (scroll.held == null)
                 _deskScroll = scroll;
@@ -1312,6 +1324,12 @@ namespace SailwindHeraldChat.Client
             _log?.LogDebug("[HeraldChat] Scroll " + action + " frame=" + Time.frameCount +
                 " item=" + (scroll != null ? scroll.GetInstanceID() : 0) +
                 " transport=" + _transportMode);
+        }
+
+        internal void ReleaseRemoteDesk(ShipItemScroll scroll)
+        {
+            if (scroll != null && _deskScroll == scroll)
+                CloseNativePage(PageCloseReason.ScrollPickedUp, vanillaTransition: true);
         }
 
         private void CloseNativePage(PageCloseReason reason, bool vanillaTransition = false)

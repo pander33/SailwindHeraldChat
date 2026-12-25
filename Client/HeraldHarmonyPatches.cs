@@ -204,15 +204,19 @@ namespace SailwindHeraldChat.Client
 
         private static bool PreShipItemAltActivate(ShipItem __instance)
         {
-            if (!(__instance is ShipItemScroll scroll)) return true;
+            bool recognized = false;
             try
             {
-                HeraldChatController ctrl = HeraldChatController.Active;
-                if (ctrl != null && ctrl.TryHandleScrollAltActivate(scroll))
-                    return false;
+                if (!(__instance is ShipItemScroll scroll) || !HeraldScrollCatalog.IsScroll(scroll) || !scroll.sold)
+                    return true;
+                recognized = true;
+                // This standalone item is never a vanilla manual. If Herald input
+                // is temporarily unavailable do not fall through to native input.
+                HeraldChatController.Active?.TryHandleScrollAltActivate(scroll);
+                return false;
             }
             catch (Exception e) { HeraldChatPlugin.Log?.LogWarning("[HeraldChat] PreShipItemAltActivate: " + e.Message); }
-            return true;
+            return !recognized;
         }
 
         private static void PostInkSetAllowOnItemClick(GoPointerButton __0, ref bool __result)
