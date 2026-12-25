@@ -37,6 +37,16 @@ namespace SailwindHeraldChat.Core
         public static bool KeepFreeNativePageClosed(bool standalone, bool localHand, bool knownPlacement, bool remoteHand) =>
             standalone && !localHand && knownPlacement && !remoteHand;
 
+        // A shared physical page is independent of the local texture lease.
+        // Old Co-op remains local-only, and a truly held local roll wins.
+        public static bool ResolveScrollPresentation(bool incomingOpen, bool localRoll, bool sharedKnown,
+            bool sharedOpen, bool legacyFreeClosed)
+            => !localRoll && (sharedKnown ? sharedOpen : !legacyFreeClosed && incomingOpen);
+
+        public static bool CanCompleteSharedDeskIntent(bool exactItem, bool inReach, bool desiredOpen,
+            bool acceptedOpen, bool sharedKnown, bool current)
+            => exactItem && inReach && sharedKnown && current && desiredOpen == acceptedOpen;
+
         public static int NextChannelTab(int current, bool allowCrew, bool reverse)
         {
             int count = allowCrew ? 3 : 2;

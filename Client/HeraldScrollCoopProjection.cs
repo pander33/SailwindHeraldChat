@@ -18,7 +18,7 @@ namespace SailwindHeraldChat.Client
         private const BindingFlags Methods = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
         private static FieldInfo _hasScroll, _scrollOpen;
         private static PropertyInfo _itemSyncInstance;
-        private static MethodInfo _notifyItemStateChanged, _isRemoteInHand;
+        private static MethodInfo _notifyItemStateChanged, _isRemoteInHand, _tryGetSharedGround, _requestSharedGround, _sharedGroundAvailability, _sharedGroundPending;
         private static FieldInfo _byItem;
         private static bool _warned;
 
@@ -52,6 +52,24 @@ namespace SailwindHeraldChat.Client
                     _isRemoteInHand = remote;
                     _byItem = byItem;
                 }
+                var getGround = itemSync?.GetMethod("TryGetWorldContentScrollPresentation", BindingFlags.Public | BindingFlags.Instance,
+                    null, new[] { typeof(ShipItem), typeof(bool).MakeByRefType() }, null);
+                var requestGround = itemSync?.GetMethod("RequestWorldContentScrollPresentation", BindingFlags.Public | BindingFlags.Instance,
+                    null, new[] { typeof(ShipItem), typeof(bool) }, null);
+                var availability = itemSync?.GetMethod("GetWorldContentScrollPresentationAvailability", BindingFlags.Public | BindingFlags.Instance,
+                    null, new[] { typeof(ShipItem) }, null);
+                var pending = itemSync?.GetMethod("HasPendingWorldContentScrollPresentationRequest", BindingFlags.Public | BindingFlags.Instance,
+                    null, new[] { typeof(ShipItem) }, null);
+                if (instance?.PropertyType == itemSync && getGround?.ReturnType == typeof(bool) &&
+                    requestGround?.ReturnType == typeof(bool) && availability?.ReturnType == typeof(int) &&
+                    pending?.ReturnType == typeof(bool))
+                {
+                    _itemSyncInstance = instance;
+                    _tryGetSharedGround = getGround;
+                    _requestSharedGround = requestGround;
+                    _sharedGroundAvailability = availability;
+                    _sharedGroundPending = pending;
+                }
                 Type components = assembly.GetType("SailwindCoop.Sync.ItemComponents", throwOnError: false);
                 Type details = assembly.GetType("SailwindCoop.Net.ItemDetails", throwOnError: false);
                 if (components == null || details == null)
@@ -76,8 +94,9 @@ namespace SailwindHeraldChat.Client
                 // an ApplyInstruments postfix alone misses the delayed open.
                 MethodInfo nativeScroll = components.GetMethod("ApplyNativeScroll", Methods, null,
                     new[] { typeof(ShipItemScroll), typeof(int), typeof(bool) }, null);
-                if (nativeScroll?.ReturnType == typeof(void) && _isRemoteInHand != null)
-                    harmony.Patch(nativeScroll, prefix: Callback(nameof(BeforeNativeScroll)));
+                if (nativeScroll?.ReturnType == typeof(void))
+                    harmony.Patch(nativeScroll, prefix: _isRemoteInHand != null ? Callback(nameof(BeforeNativeScroll)) : null,
+                        postfix: Callback(nameof(AfterNativeScroll)));
                 harmony.Patch(apply, postfix: Callback(nameof(AfterApply)));
                 harmony.Patch(capture, postfix: Callback(nameof(AfterCapture)));
                 log?.LogDebug("[HeraldChat] Co-op Herald scroll projection seam installed.");
@@ -110,6 +129,61 @@ namespace SailwindHeraldChat.Client
 
         internal static bool IsRemoteInHand(ShipItemScroll scroll) => TryRemoteInHand(scroll, out bool remote) && remote;
 
+        // Optional tri-state from Co-op: 0=legacy, 1=temporarily blocked,
+        // 2=ready. After negotiation, an unavailable API instance/exception
+        // is not evidence that local-only opening is safe.
+        internal static int SharedGroundAvailability(ShipItemScroll scroll)
+        {
+            if (!CoopModBridge.IsInSession || !HeraldScrollCatalog.IsScroll(scroll) ||
+                _sharedGroundAvailability == null || _itemSyncInstance == null) return 0;
+            try
+            {
+                var sync = _itemSyncInstance.GetValue(null, null);
+                if (sync != null && _sharedGroundAvailability.Invoke(sync, new object[] { scroll }) is int state &&
+                    state >= 0 && state <= 2) return state;
+            }
+            catch (Exception ex) { WarnOnce(ex); }
+            return 1;
+        }
+
+        internal static bool TryGetSharedGround(ShipItemScroll scroll, out bool open)
+        {
+            open = false;
+            if (!CoopModBridge.IsInSession || !HeraldScrollCatalog.IsScroll(scroll) ||
+                _tryGetSharedGround == null || _requestSharedGround == null || _itemSyncInstance == null) return false;
+            try
+            {
+                var sync = _itemSyncInstance.GetValue(null, null);
+                var args = new object[] { scroll, false };
+                if (sync == null || !(_tryGetSharedGround.Invoke(sync, args) is bool known) || !known) return false;
+                open = args[1] is bool value && value;
+                return true;
+            }
+            catch (Exception ex) { WarnOnce(ex); return false; }
+        }
+
+        internal static bool IsSharedGroundRequestPending(ShipItemScroll scroll)
+        {
+            if (_sharedGroundPending == null || _itemSyncInstance == null) return false;
+            try
+            {
+                var sync = _itemSyncInstance.GetValue(null, null);
+                return sync != null && _sharedGroundPending.Invoke(sync, new object[] { scroll }) is bool pending && pending;
+            }
+            catch (Exception ex) { WarnOnce(ex); return false; }
+        }
+
+        internal static bool RequestSharedGround(ShipItemScroll scroll, bool open)
+        {
+            if (SharedGroundAvailability(scroll) != 2 || !TryGetSharedGround(scroll, out _)) return false;
+            try
+            {
+                var sync = _itemSyncInstance.GetValue(null, null);
+                return sync != null && _requestSharedGround.Invoke(sync, new object[] { scroll, open }) is bool sent && sent;
+            }
+            catch (Exception ex) { WarnOnce(ex); return false; }
+        }
+
         private static bool ShouldKeepFreeNativeClosed(ShipItemScroll scroll, HeraldChatController controller)
         {
             bool standalone = HeraldScrollCatalog.IsScroll(scroll);
@@ -129,9 +203,23 @@ namespace SailwindHeraldChat.Client
                 // takeover must retire the desk lease before writing this pose.
                 if (controller != null && IsRemoteInHand(__0))
                     controller.ReleaseRemoteDesk(__0);
-                if (__2 && (controller?.OwnsRolledHeld(__0) == true ||
-                    ShouldKeepFreeNativeClosed(__0, controller)))
-                    __2 = false;
+                bool shared = TryGetSharedGround(__0, out bool acceptedOpen);
+                __2 = HeraldScrollContent.ResolveScrollPresentation(__2, controller?.OwnsRolledHeld(__0) == true,
+                    shared, acceptedOpen, ShouldKeepFreeNativeClosed(__0, controller));
+                if (shared && !__2) controller?.ReleaseSharedDesk(__0);
+                else if (!shared) controller?.ReleaseRetiredSharedDesk(__0);
+            }
+            catch (Exception e) { WarnOnce(e); }
+        }
+
+        private static void AfterNativeScroll(ShipItemScroll __0, bool __2)
+        {
+            try
+            {
+                if (!HeraldScrollCatalog.IsScroll(__0)) return;
+                var controller = HeraldChatController.Active;
+                if (__2) controller?.ReapplyObserverPage(__0);
+                else controller?.ReleaseObserverPage(__0);
             }
             catch (Exception e) { WarnOnce(e); }
         }
@@ -145,13 +233,24 @@ namespace SailwindHeraldChat.Client
                     controller == null || __1 == null || !(_hasScroll.GetValue(__1) is bool has) ||
                     !has || !(_scrollOpen.GetValue(__1) is bool open)) return;
                 var page = controller.NativePageForCoopProjection;
+                bool shared = TryGetSharedGround(scroll, out bool acceptedOpen);
                 bool freeClosed = ShouldKeepFreeNativeClosed(scroll, controller);
+                bool physicalOpen = HeraldScrollContent.ResolveScrollPresentation(open, controller.OwnsRolledHeld(scroll),
+                    shared, acceptedOpen, freeClosed);
                 if (IsRemoteInHand(scroll))
                     controller.ReleaseRemoteDesk(scroll);
-                else if (page.OwnsDeskPresentation(scroll))
-                    page.ObserveVanillaDeskOpen(scroll, open && !freeClosed);
-                else if (freeClosed)
+                else if (shared && !physicalOpen)
+                {
+                    controller.ReleaseSharedDesk(scroll);
                     HeraldScrollCatalog.RollClosed(scroll);
+                }
+                else if (!shared && controller.ReleaseRetiredSharedDesk(scroll))
+                    HeraldScrollCatalog.RollClosed(scroll);
+                else if (page.OwnsDeskPresentation(scroll))
+                    page.ObserveVanillaDeskOpen(scroll, physicalOpen);
+                else if (freeClosed && !shared)
+                    HeraldScrollCatalog.RollClosed(scroll);
+                if (!physicalOpen) controller.ReleaseObserverPage(scroll);
                 // Accepted state may be from before the local held RMB or
                 // native drop. Repair geometry without transmitting any state.
                 if (open) controller.ReassertRolledHeld(scroll);
@@ -167,7 +266,11 @@ namespace SailwindHeraldChat.Client
                 if (!(__0 is ShipItemScroll scroll) || !HeraldScrollCatalog.IsScroll(scroll) ||
                     controller == null || __1 == null || !(_hasScroll.GetValue(__1) is bool has) || !has) return;
                 var page = controller.NativePageForCoopProjection;
-                if (controller.OwnsRolledHeld(scroll) || ShouldKeepFreeNativeClosed(scroll, controller))
+                if (controller.OwnsRolledHeld(scroll))
+                    _scrollOpen.SetValue(__1, false);
+                else if (TryGetSharedGround(scroll, out bool sharedOpen))
+                    _scrollOpen.SetValue(__1, sharedOpen);
+                else if (ShouldKeepFreeNativeClosed(scroll, controller))
                     _scrollOpen.SetValue(__1, false);
                 else if (page.OwnsDeskPresentation(scroll) && !IsRemoteInHand(scroll))
                     _scrollOpen.SetValue(__1, page.VanillaDeskOpen);

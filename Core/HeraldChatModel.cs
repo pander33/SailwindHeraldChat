@@ -58,6 +58,9 @@ namespace SailwindHeraldChat.Core
         public ulong LastReadMessageId { get; private set; }
         public int UnreadCount { get; private set; }
         public int EntryCount => _entries.Count;
+        // Independent of unread state and drafts; observer textures advance only
+        // when their authorized public content or formatting can change.
+        public ulong PublicFeedRevision { get; private set; }
 
         public bool RequireInkSet => (PolicyFlags & ChatPolicyFlags.RequireInkSet) != 0;
         public bool RegionRangeWithoutTotem => (PolicyFlags & ChatPolicyFlags.RegionRangeWithoutTotem) != 0;
@@ -80,6 +83,7 @@ namespace SailwindHeraldChat.Core
 
         public void Reset()
         {
+            PublicFeedRevision++;
             _entries.Clear();
             _seenIds.Clear();
             _unreadIds.Clear();
@@ -107,6 +111,7 @@ namespace SailwindHeraldChat.Core
 
         public void ConfigureLocalFallback(bool chatEnabled, ChatPolicyFlags flags)
         {
+            if ((PolicyFlags & ChatPolicyFlags.ShowSenderRegion) != (flags & ChatPolicyFlags.ShowSenderRegion)) PublicFeedRevision++;
             ChatEnabled = chatEnabled;
             PolicyFlags = flags;
             if (ActiveChannel == ChatChannel.Crew && !AllowCrewChannel)
@@ -169,6 +174,35 @@ namespace SailwindHeraldChat.Core
             return arr;
         }
 
+        private static bool IsPublicDispatch(ChatEntryDto entry) =>
+            entry.MessageId != 0 && (entry.Channel == (byte)ChatChannel.Global || entry.Channel == (byte)ChatChannel.Region);
+
+        /// <summary>Latest public dispatches already delivered to this observer's
+        /// model. No other player's view, private channel, notice, compose state,
+        /// or read marker participates. Work is bounded by the displayed lines.</summary>
+        public string BuildPublicFeedText(int maxCols, int maxLines)
+        {
+            int cols = Math.Max(8, Math.Min(80, maxCols));
+            int limit = Math.Max(1, Math.Min(32, maxLines));
+            var reversed = new List<string>(limit);
+            var wrapped = new List<string>();
+            // Gather newest whole messages first; the newest alone may be
+            // clipped if it is longer than the small observer sheet.
+            for (int i = _entries.Count - 1; i >= 0 && reversed.Count < limit; i--)
+            {
+                ChatEntryDto entry = _entries[i];
+                if (!IsPublicDispatch(entry)) continue;
+                wrapped.Clear();
+                WrapInto(FormatEntry(entry), cols, wrapped);
+                int remaining = limit - reversed.Count;
+                if (wrapped.Count > remaining && reversed.Count > 0) break;
+                for (int j = Math.Min(remaining, wrapped.Count) - 1; j >= 0; j--)
+                    reversed.Add(wrapped[j]);
+            }
+            reversed.Reverse();
+            return string.Join("\n", reversed.ToArray());
+        }
+
         public void ApplyHistory(
             bool chatEnabled,
             byte policyFlags,
@@ -177,6 +211,7 @@ namespace SailwindHeraldChat.Core
             ChatEntryDto[] entries,
             bool currentlyReadingHerald)
         {
+            PublicFeedRevision++; // a replacement can revoke or change history even at the same latest ID
             ChatEnabled = chatEnabled;
             PolicyFlags = (ChatPolicyFlags)policyFlags;
             MaxComposeChars = maxMessageChars == 0 ? DefaultMaxChars : maxMessageChars;
@@ -255,6 +290,7 @@ namespace SailwindHeraldChat.Core
         public void MergePeerMeshHistory(ChatEntryDto[] filteredEntries, bool currentlyReadingHerald)
         {
             HasHistory = true;
+            bool publicChanged = false;
 
             ChatEntryDto[] incoming = filteredEntries ?? Array.Empty<ChatEntryDto>();
             ulong maxSeen = LatestMessageId;
@@ -266,12 +302,14 @@ namespace SailwindHeraldChat.Core
                 if (!_seenIds.Add(e.MessageId))
                     continue;
                 _entries.Add(e);
+                publicChanged |= IsPublicDispatch(e);
                 if (e.MessageId > maxSeen) maxSeen = e.MessageId;
             }
 
             _entries.Sort((a, b) => a.MessageId.CompareTo(b.MessageId));
             while (_entries.Count > MaxStoredEntries)
             {
+                publicChanged |= IsPublicDispatch(_entries[0]);
                 ulong removedId = _entries[0].MessageId;
                 _entries.RemoveAt(0);
                 if (removedId != 0UL)
@@ -282,6 +320,7 @@ namespace SailwindHeraldChat.Core
                 }
             }
 
+            if (publicChanged) PublicFeedRevision++;
             LatestMessageId = maxSeen;
             if (!_receivedFirstHistory)
             {
@@ -341,11 +380,13 @@ namespace SailwindHeraldChat.Core
             while (insertAt > 0 && _entries[insertAt - 1].MessageId > e.MessageId)
                 insertAt--;
             _entries.Insert(insertAt, e);
+            bool publicChanged = IsPublicDispatch(e);
             if (e.MessageId > LatestMessageId)
                 LatestMessageId = e.MessageId;
 
             while (_entries.Count > MaxStoredEntries)
             {
+                publicChanged |= IsPublicDispatch(_entries[0]);
                 ulong removedId = _entries[0].MessageId;
                 _entries.RemoveAt(0);
                 if (removedId != 0UL)
@@ -356,6 +397,7 @@ namespace SailwindHeraldChat.Core
                 }
             }
 
+            if (publicChanged) PublicFeedRevision++;
             bool isSelfEcho = localNetId != 0u && e.SenderNetId == localNetId;
             if (currentlyReadingHerald)
             {

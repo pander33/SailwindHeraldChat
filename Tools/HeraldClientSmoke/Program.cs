@@ -29,6 +29,29 @@ namespace HeraldClientSmoke
             Console.WriteLine("  [PASS] Herald release/pickup/belt/desk projection ownership");
         }
 
+        private static void TestSharedGroundProjection()
+        {
+            var resolve = typeof(HeraldScrollContent).GetMethod("ResolveScrollPresentation",
+                BindingFlags.Public | BindingFlags.Static);
+            Assert(resolve != null, "free Herald is currently always native-closed and cannot accept a shared open bit");
+            bool Open(bool incoming, bool rolled, bool sharedKnown, bool sharedOpen, bool legacyFree) =>
+                (bool)resolve.Invoke(null, new object[] { incoming, rolled, sharedKnown, sharedOpen, legacyFree });
+            Assert(Open(false, false, true, true, true) && !Open(true, false, true, false, false),
+                "shared server bit overrides an ordinary stale open or close sample");
+            Assert(!Open(true, true, false, false, false) && !Open(true, false, false, false, true) &&
+                Open(true, false, false, false, false), "held roll, old Co-op free desk and remote held conventions preserved");
+            var ready = typeof(HeraldScrollContent).GetMethod("CanCompleteSharedDeskIntent",
+                BindingFlags.Public | BindingFlags.Static);
+            Assert(ready != null, "local reader must wait for actual server shared state");
+            bool Ready(bool exact, bool reachable, bool desired, bool actual, bool known, bool current) =>
+                (bool)ready.Invoke(null, new object[] { exact, reachable, desired, actual, known, current });
+            Assert(Ready(true, true, true, true, true, true) && Ready(true, true, false, false, true, true) &&
+                !Ready(true, true, true, false, true, true) && !Ready(false, true, true, true, true, true) &&
+                !Ready(true, false, true, true, true, true) && !Ready(true, true, true, true, false, true) &&
+                !Ready(true, true, true, true, true, false), "stale/denied/expired or lost desk intent never creates a local reader");
+            Console.WriteLine("  [PASS] Shared ground page accepted state, remote reader and lifetime");
+        }
+
         private static int Main(string[] args)
         {
             try
@@ -38,13 +61,21 @@ namespace HeraldClientSmoke
                 Console.WriteLine("[HeraldClientSmoke] repo=" + repoRoot);
                 Console.WriteLine("[HeraldClientSmoke] sailwind=" + sailwindDir);
 
+                if (args != null && args.Contains("--public-page-only"))
+                {
+                    HeraldPublicPageSmoke.Run();
+                    return 0;
+                }
+
                 RunStandaloneScrollTests(repoRoot);
                 TestReleasedHeraldProjection();
+                TestSharedGroundProjection();
                 RunMiniJsonAndConfigTests();
                 RunProtocolTests();
                 RunEngineTests();
                 RunModelAndLayoutTests();
                 RunUnreadChannelTests();
+                HeraldPublicPageSmoke.Run();
                 RunPageInteractionTests();
                 RunCecilAndSymbolAudits(repoRoot, sailwindDir);
                 RunSoloBridgeTest();
@@ -844,6 +875,31 @@ namespace HeraldClientSmoke
                     var altHook = FindTypeBySimpleName(modAsm, "HeraldHarmonyPatches").Methods.Single(m => m.Name == "PreShipItemAltActivate");
                     Assert(altHook.Body.Instructions.Any(i => i.Operand is MethodReference c && c.Name == "IsScroll"),
                         "recognized sold Herald is consumed by its own RMB handler; vanilla manuals use original");
+                    Assert(CallsHerald(controller, "TryHandleScrollAltActivate", "RequestSharedDesk") &&
+                        CallsHerald(controller, "TryHandleInkClickOnScroll", "RequestSharedDesk") &&
+                        CallsHerald(controller, "MaintainSharedDeskIntent", "CanCompleteSharedDeskIntent") &&
+                        CallsHerald(controller, "MaintainSharedDeskIntent", "TryOpenNativePage") &&
+                        !CallsHerald(controller, "RequestSharedDesk", "TryOpenNativePage"),
+                        "the local reader does not open speculatively before accepted public ground presentation");
+                    Assert(CallsHerald(controller, "TryHandleScrollAltActivate", "SharedGroundAvailability") &&
+                        CallsHerald(controller, "TryHandleInkClickOnScroll", "SharedGroundAvailability") &&
+                        CallsHerald(controller, "MaintainSharedDeskIntent", "SharedGroundAvailability") &&
+                        CallsHerald(controller, "MaintainSharedDeskIntent", "IsSharedGroundRequestPending") &&
+                        CallsHerald(controller, "RequestSharedDesk", "IsSharedGroundRequestPending") &&
+                        CallsHerald(controller, "ReleaseRetiredSharedDesk", "ReleaseSharedDesk") &&
+                        CallsHerald(projection, "BeforeNativeScroll", "ReleaseRetiredSharedDesk") &&
+                        CallsHerald(projection, "AfterApply", "ReleaseRetiredSharedDesk"),
+                        "temporarily unavailable compatible routes cannot become local-only opens; retired free leases close even on delayed native callbacks");
+                    Assert(CallsHerald(projection, "BeforeNativeScroll", "ResolveScrollPresentation") &&
+                        CallsHerald(projection, "AfterApply", "ResolveScrollPresentation") &&
+                        CallsHerald(projection, "AfterApply", "ReleaseSharedDesk") &&
+                        CallsHerald(projection, "AfterCapture", "TryGetSharedGround"),
+                        "deferred/ordinary native apply and outgoing capture follow the accepted physical bit");
+                    Assert(CallsHerald(projection, "AfterNativeScroll", "ReapplyObserverPage") &&
+                        CallsHerald(projection, "AfterNativeScroll", "ReleaseObserverPage") &&
+                        CallsHerald(controller, "OnScrollDrop", "ClearSharedDeskIntent") &&
+                        CallsHerald(controller, "OnScrollPickup", "ClearSharedDeskIntent"),
+                        "native material reset/close and custody transition retire exact observer and pending reader lease");
                     var beginRoll = controller.Methods.Single(m => m.Name == "BeginRolledHeld");
                     Assert(beginRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "RollClosed") &&
                         beginRoll.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == "PublishHeldScrollChange") &&

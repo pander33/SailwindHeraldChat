@@ -51,6 +51,7 @@ namespace SailwindHeraldChat.Client
         private readonly List<ChatEntryDto> _filteredEntriesScratch = new List<ChatEntryDto>(64);
         private readonly HashSet<int> _heraldScrollIds = new HashSet<int>();
         private readonly HeraldNativePage _nativePage = new HeraldNativePage();
+        private readonly HeraldPublicPageProjection _publicPages = new HeraldPublicPageProjection();
         private readonly Dictionary<int, GameObject> _unreadBadges = new Dictionary<int, GameObject>();
         private readonly List<ShipItem> _itemScratch = new List<ShipItem>(32);
         private readonly List<int> _deadIdsScratch = new List<int>(16);
@@ -62,6 +63,7 @@ namespace SailwindHeraldChat.Client
         private ShipItemScroll _rolledHeldScroll;
         private GoPointer _rolledHeldHand;
         private ShipItemScroll _deskScroll;
+        private bool _deskShared;
         private bool _hasInkNearby;
         private bool _hasTotemNearby;
         private uint _nearbyInkItemId;
@@ -95,6 +97,10 @@ namespace SailwindHeraldChat.Client
         private bool _overlaySuspendedForBelt;
         private ShipItemScroll _pendingBeltPickup;
         private GoPointer _pendingBeltHand;
+        private ShipItemScroll _pendingSharedDesk;
+        private ShipItemInkSet _pendingSharedInk;
+        private bool _pendingSharedOpen, _pendingSharedFocus;
+        private float _pendingSharedDeadline;
         private bool _parchmentUiDirty;
         private bool _lastOverlayNoticeVisible;
         private bool _lastOverlayInputFocused;
@@ -198,6 +204,7 @@ namespace SailwindHeraldChat.Client
         {
             if (!HeraldScrollCatalog.IsScroll(scroll) || !scroll.sold || !IsExactLocalHeld(scroll)) return;
             ClearRolledHeld(scroll);
+            ClearSharedDeskIntent();
             ClearPendingBeltPickup();
             if (_overlayOpen) CloseNativePage(PageCloseReason.ScrollPickedUp, vanillaTransition: IsHeraldScroll(scroll));
             _heldScroll = scroll;
@@ -221,6 +228,7 @@ namespace SailwindHeraldChat.Client
         {
             if (!HeraldScrollCatalog.IsScroll(scroll)) return;
             ClearRolledHeld(scroll);
+            if (_pendingSharedDesk == scroll) ClearSharedDeskIntent();
             if (_pendingBeltPickup == scroll) ClearPendingBeltPickup();
             try
             {
@@ -248,6 +256,19 @@ namespace SailwindHeraldChat.Client
             // More than one input adapter can deliver the same native press.
             int scrollId = scroll.GetInstanceID();
             if (_rmbConsumedFrame == Time.frameCount && _rmbConsumedScrollId == scrollId) return true;
+            int ground = scroll.held == null ? HeraldScrollCoopProjection.SharedGroundAvailability(scroll) : 0;
+            if (ground != 0)
+            {
+                _rmbConsumedFrame = Time.frameCount;
+                _rmbConsumedScrollId = scrollId;
+                if (ground != 2 || !HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool sharedOpen))
+                    return true; // unknown route, frozen deck or pending custody
+                if (!IsDeskScrollInReach(scroll)) return true;
+                if (!sharedOpen && (!IsGameplayUiClearForScrollInput() || (!_model.ChatEnabled && _model.EntryCount == 0)))
+                    return true;
+                RequestSharedDesk(scroll, !sharedOpen, null, false);
+                return true; // do not speculate native page geometry
+            }
             if (IsHeraldScroll(scroll))
             {
                 _rmbConsumedFrame = Time.frameCount;
@@ -277,6 +298,17 @@ namespace SailwindHeraldChat.Client
                 (!_model.ChatEnabled && _model.EntryCount == 0))
                 return false;
             if (scroll.held != null ? !IsExactLocalHeld(scroll) : !IsDeskScrollInReach(scroll)) return false;
+            if (scroll.held == null)
+            {
+                int ground = HeraldScrollCoopProjection.SharedGroundAvailability(scroll);
+                if (ground != 0)
+                {
+                    if (ground != 2 || !HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool sharedOpen))
+                        return true;
+                    if (!sharedOpen)
+                        return RequestSharedDesk(scroll, true, ink, _model.ChatEnabled);
+                }
+            }
             return TryOpenNativePage(scroll, ink, focusInput: _model.ChatEnabled);
         }
 
@@ -336,6 +368,57 @@ namespace SailwindHeraldChat.Client
             return HeraldScrollContent.HoldsRollLease(_rolledHeldScroll != null && _rolledHeldScroll == scroll,
                 _rolledHeldHand != null && scroll != null && scroll.held == _rolledHeldHand,
                 IsExactLocalHeld(scroll), GameState.playing, GameState.currentlyLoading) && CanUseHeraldInCurrentMode();
+        }
+
+        private bool RequestSharedDesk(ShipItemScroll scroll, bool open, ShipItemInkSet ink, bool focusInput)
+        {
+            if (_pendingSharedDesk == scroll && Time.unscaledTime < _pendingSharedDeadline &&
+                HeraldScrollCoopProjection.IsSharedGroundRequestPending(scroll)) return true;
+            ClearSharedDeskIntent();
+            if (!HeraldScrollCoopProjection.RequestSharedGround(scroll, open)) return false;
+            _pendingSharedDesk = scroll;
+            _pendingSharedOpen = open;
+            _pendingSharedInk = ink;
+            _pendingSharedFocus = focusInput;
+            _pendingSharedDeadline = Time.unscaledTime + 3f;
+            return true;
+        }
+
+        private void ClearSharedDeskIntent()
+        {
+            _pendingSharedDesk = null;
+            _pendingSharedInk = null;
+            _pendingSharedFocus = false;
+            _pendingSharedDeadline = 0f;
+        }
+
+        private void MaintainSharedDeskIntent()
+        {
+            var scroll = _pendingSharedDesk;
+            if (scroll == null) { ClearSharedDeskIntent(); return; }
+            bool reached = IsDeskScrollInReach(scroll);
+            bool current = Time.unscaledTime <= _pendingSharedDeadline && CanUseHeraldInCurrentMode();
+            bool ready = HeraldScrollCoopProjection.SharedGroundAvailability(scroll) == 2;
+            bool known = HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool accepted);
+            if (!reached || !current || !ready || !known) { ClearSharedDeskIntent(); return; }
+            bool desired = _pendingSharedOpen;
+            if (!HeraldScrollContent.CanCompleteSharedDeskIntent(scroll == _pendingSharedDesk,
+                reached, desired, accepted, known, current))
+            {
+                if (!HeraldScrollCoopProjection.IsSharedGroundRequestPending(scroll)) ClearSharedDeskIntent();
+                return;
+            }
+            var ink = _pendingSharedInk;
+            bool focus = _pendingSharedFocus;
+            ClearSharedDeskIntent();
+            if (!desired)
+            {
+                ReleaseSharedDesk(scroll);
+                return;
+            }
+            if (IsGameplayUiClearForScrollInput() && (_model.ChatEnabled || _model.EntryCount > 0) &&
+                !IsHeraldScroll(scroll))
+                TryOpenNativePage(scroll, ink, focus);
         }
 
         private void ClearPendingBeltPickup()
@@ -402,6 +485,7 @@ namespace SailwindHeraldChat.Client
 
             if (!CanUseHeraldInCurrentMode())
             {
+                _publicPages.Clear();
                 ClearRolledHeld();
                 ClearPendingBeltPickup();
                 CloseNativePage(PageCloseReason.NotPlaying);
@@ -413,6 +497,7 @@ namespace SailwindHeraldChat.Client
             }
 
             ResumePendingBeltPickup();
+            MaintainSharedDeskIntent();
             float now = Time.unscaledTime;
             if (_sessionActive && _historyRetriesRemaining > 0 && !_model.HasHistory && now >= _nextHistoryRetryAt)
             {
@@ -440,6 +525,14 @@ namespace SailwindHeraldChat.Client
 
             if (_deskScroll != null && (_deskScroll.held != null || !IsDeskScrollInReach(_deskScroll)))
                 CloseNativePage(PageCloseReason.DeskOutOfReach);
+            else if (_deskScroll != null)
+            {
+                if (HeraldScrollCoopProjection.TryGetSharedGround(_deskScroll, out bool sharedOpen))
+                {
+                    if (!sharedOpen) ReleaseSharedDesk(_deskScroll);
+                }
+                else ReleaseRetiredSharedDesk(_deskScroll);
+            }
 
             ShipItemScroll active = ResolveActiveHeraldScroll();
             bool readingHerald = active != null && _heraldScrollIds.Contains(active.GetInstanceID());
@@ -468,11 +561,29 @@ namespace SailwindHeraldChat.Client
             else
                 PublishInput(false);
 
+            TickPublicPages(now);
+
             if (now >= _nextBadgeAt)
             {
                 _nextBadgeAt = now + BadgePollSeconds;
                 RefreshBadges(now);
             }
+        }
+
+        internal void ReleaseObserverPage(ShipItemScroll scroll) => _publicPages.Release(scroll);
+
+        internal void ReapplyObserverPage(ShipItemScroll scroll)
+        {
+            if (_sessionActive && GameState.playing && !GameState.currentlyLoading)
+                _publicPages.ReapplyExisting(scroll, this, _nativePage);
+            else _publicPages.Release(scroll);
+        }
+
+
+        private void TickPublicPages(float now)
+        {
+            if (_sessionActive)
+                _publicPages.Tick(now, _model, _bridge, this, _nativePage);
         }
 
         public void LateTick()
@@ -488,6 +599,7 @@ namespace SailwindHeraldChat.Client
 
         public void Clear()
         {
+            _publicPages.Clear();
             ClearRolledHeld();
             ClearPendingBeltPickup();
             CloseNativePage(PageCloseReason.Reset);
@@ -1263,6 +1375,8 @@ namespace SailwindHeraldChat.Client
                 return false;
             }
 
+            _deskShared = scroll.held == null &&
+                HeraldScrollCoopProjection.TryGetSharedGround(scroll, out bool sharedOpen) && sharedOpen;
             ClearPendingBeltPickup();
             if (OwnsRolledHeld(scroll))
             {
@@ -1283,6 +1397,7 @@ namespace SailwindHeraldChat.Client
         {
             try
             {
+                _publicPages.Release(scroll); // local interactive reader takes precedence over passive texture
                 RefreshParchmentUi(forceRebuild: true);
                 if (!_nativePage.Bind(scroll, desk: scroll == _deskScroll, renderedTexture: _parchmentUi.PageTexture))
                     return false;
@@ -1332,8 +1447,23 @@ namespace SailwindHeraldChat.Client
                 CloseNativePage(PageCloseReason.ScrollPickedUp, vanillaTransition: true);
         }
 
+        internal void ReleaseSharedDesk(ShipItemScroll scroll)
+        {
+            if (scroll != null && _deskScroll == scroll)
+                CloseNativePage(PageCloseReason.RightClick, vanillaTransition: true);
+        }
+
+        internal bool ReleaseRetiredSharedDesk(ShipItemScroll scroll)
+        {
+            if (!_deskShared || scroll == null || _deskScroll != scroll) return false;
+            ReleaseSharedDesk(scroll);
+            return true;
+        }
+
         private void CloseNativePage(PageCloseReason reason, bool vanillaTransition = false)
         {
+            _deskShared = false;
+            ClearSharedDeskIntent();
             ClearPendingBeltPickup();
             bool wasOpen = _overlayOpen;
             _overlayOpen = false;

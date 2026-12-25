@@ -12,7 +12,14 @@ namespace SailwindHeraldChat.Client
 {
     // Not persisted independently: clones of the registered prefab inherit this
     // marker. The stable native save slot and marker must both match.
-    internal sealed class HeraldScrollMarker : MonoBehaviour { }
+    internal sealed class HeraldScrollMarker : MonoBehaviour
+    {
+        // Never copied from the template: ConfigureNative records the exact
+        // per-renderer material instance and native parchment on each live item.
+        [NonSerialized] internal Renderer NativePageRenderer;
+        [NonSerialized] internal Material NativePageMaterial;
+        [NonSerialized] internal Texture NativePageTexture;
+    }
 
     internal sealed class HeraldScrollCatalog
     {
@@ -160,7 +167,18 @@ namespace SailwindHeraldChat.Client
             bool held = !template && scroll.held != null;
             // Do not modify the source prefab's material. The live instance owns
             // the material when it is loaded; the template only carries references.
-            if (!template) page.material.mainTexture = _paper;
+            if (!template)
+            {
+                Material material = page.material; // native per-renderer instance, never the source asset
+                material.mainTexture = _paper;
+                var marker = scroll.GetComponent<HeraldScrollMarker>();
+                if (marker != null)
+                {
+                    marker.NativePageRenderer = page;
+                    marker.NativePageMaterial = material;
+                    marker.NativePageTexture = _paper;
+                }
+            }
             page.enabled = held;
             mesh.sharedMesh = held ? open : _closedMesh;
             up.SetActive(false);
