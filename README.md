@@ -24,7 +24,7 @@ Use it to stay in touch across the seas with **SailwindCoop**, or try it **solo*
 
 ---
 
-> **Compatibility notice (0.1.3):** Solo works without Co-op. Multiplayer Herald chat requires the new SailwindCoop 0.20.0 WorldServer generation with World Content schema 3 and starter belt grants. The public 0.14.x Classic releases do not support this item. Stay on HeraldChat 0.1.2 for the old manual-based chat until your server is upgraded.
+> **Compatibility notice (0.1.4):** Solo works without Co-op. Multiplayer Herald chat requires the new SailwindCoop 0.20.0 WorldServer generation with World Content schema 3 and starter belt grants. The public 0.14.x Classic releases do not support this item. Stay on HeraldChat 0.1.2 for the old manual-based chat until your server is upgraded.
 
 ## Standalone Herald Scroll setup
 
@@ -157,6 +157,8 @@ Under `[Herald]`, you can toggle these options between `true` and `false`:
 - `EnableSoundAlerts` — play parchment rustle sounds for incoming messages.
 - `AllowSoloScrollNotes` — allow using the Herald Scroll as temporary notes in solo play.
 - `EnableScrollWorldContent` — opt in to the matching WorldServer starter-item catalog before starting the game; off permits joining unsupported worlds without Herald chat.
+- `EnableNearbyPageMirroring` — opt in (`false` by default) to let nearby sailors see your open visible Herald page, including its selected channel and visible draft.
+- `EnableNearbyPageViewing` — view the visible Herald pages of nearby sailors who opted in to sharing (`true` by default; does not publish your own page).
 
 Save the file and restart Sailwind. *(Legacy `UseParchmentOverlay` and `EnableToastHints` settings are ignored — messages always appear directly on the scroll without top-of-screen toast notifications.)*
 

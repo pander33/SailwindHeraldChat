@@ -2,6 +2,21 @@
 
 All notable changes to **SailwindHeraldChat** will be documented in this file.
 
+## [0.1.4] - 2026-12-26
+
+### Added
+- Opt-in nearby page mirroring (`EnableNearbyPageMirroring`, default `false`) and viewing (`EnableNearbyPageViewing`, default `true`) over a dedicated authenticated optional Mod API schema, letting nearby sailors see an opted-in player's open visible Herald page, channel, and visible draft.
+- Public observer chat rendering and shared presentation state for free/unheld Herald scrolls.
+- Embedded fallback parchment texture (`HeraldFallback.png`) so Herald pages stay rendered instead of turning blank across reader exits.
+
+### Fixed
+- Kept released Herald scrolls physically closed through authoritative co-op item projections.
+- Correlated interactive scroll readers with their own receipt when syncing open/closed presentation state.
+- Kept Herald pages rendered or physically rolled across reader exits.
+
+### Compatibility
+- Same standalone Herald Scroll catalog (`world-content.herald-scroll.json`) and SailwindCoop 0.20.0 WorldServer schema 3 requirement as 0.1.3. Classic 0.14.x is not supported; use HeraldChat 0.1.2 for the old manual-based chat.
+
 ## [0.1.3] - 2026-12-24
 
 ### Added
